@@ -53,7 +53,7 @@ Milestones as given by the dispatcher (A to E). Where the requirements index ord
 | BR-030 AC-1 to AC-5 | **A** (accepted by the dispatcher), snapshot uses measured weight from B | ADR-003 D-3; delete trigger and FK actions | BR-030 verification incl. injected failure |
 | BR-031 AC-1 to AC-8 | C | ARS-001 copy | BR-031 verification |
 | BR-032 AC-1 to AC-7 | D | ADR-005 D-1, D-3; `new-gear` | BR-032 verification |
-| BR-033 AC-1 to AC-7 | D | ADR-005 D-1, D-4, D-7 (review rounds, same-round 409; amended 2026-11-25); review routes | BR-033 verification; deterministic race tests ARS-001 T-D1 to T-D8, T-D10, T-D11 |
+| BR-033 AC-1 to AC-7 | D | ADR-005 D-1, D-4, D-7 (review rounds, same-round 409; amended 2026-11-25); review routes | BR-033 verification; deterministic race tests ARS-001 T-D1 to T-D8, T-D10, T-D11; deletion compositions, rollback and refusal order T-D15 to T-D27 (second amendment 2026-11-25) |
 | BR-033 AC-8 (merge keeps everything the user provided) | D | ADR-005 D-4: only registration `gearId` (and detached items' `detachedGearId`) written; no loss path, so its 409 is unreachable | row-diff test before and after merge |
 | BR-033 AC-9 | D | review list reads `waiting` only | private item never in the list |
 | BR-034 AC-1 to AC-7 | D | ADR-005 D-1, D-4, D-7; contribution routes; `gear_contribution_closures` (amended 2026-11-25) | BR-034 verification; ARS-001 milestone D tests T-D9, T-D12, T-D13 |
