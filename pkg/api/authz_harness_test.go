@@ -98,6 +98,10 @@ type authzEnv struct {
 	Auth   *models.Auth
 	Logs   *observer.ObservedLogs // everything the handlers logged
 
+	// Evidence is the in-flight erasure evidence registry of this router, the
+	// one the deleting handlers capture into (ADR-005 D-7).
+	Evidence *erasureEvidenceRegistry
+
 	// google is what the injected Google validator returns (nil: the token is
 	// invalid). Set it with GoogleSignIn.
 	google *GoogleIdentity
@@ -125,7 +129,8 @@ func newAuthzEnvWithAuth(t *testing.T, auth *models.Auth) *authzEnv {
 	logger := zap.New(core).Sugar()
 	router := gin.New()
 	router.Use(gin.Recovery()) // a handler panic is a 500, as in production
-	env := &authzEnv{T: t, DB: db, Router: router, Auth: auth, Logs: logs}
+	env := &authzEnv{T: t, DB: db, Router: router, Auth: auth, Logs: logs, Evidence: newErasureEvidenceRegistry()}
+	router.Use(erasureEvidenceMiddlewareFor(env.Evidence))
 	router.Use(func(c *gin.Context) {
 		c.Set("db", db)
 		c.Set("logger", logger)

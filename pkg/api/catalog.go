@@ -249,6 +249,15 @@ func deleteCatalogRow(c *gin.Context, table, idColumn, nameColumn, param, label 
 		fail(err)
 		return
 	}
+	// Deleting gear erases the proof of how a review round ended: capture it
+	// for the review decisions in flight before this transaction writes
+	// (ADR-005 D-7). Makers and categories are not part of that evidence.
+	if table == "gear" {
+		if err := erasureRegistryOf(c).captureGearDeletion(c.Request.Context(), tx, id); err != nil {
+			fail(err)
+			return
+		}
+	}
 	res, err := tx.Exec(fmt.Sprintf("DELETE FROM %s WHERE %s = ? AND %s", table, idColumn, approved), id)
 	if isForeignKeyViolation(err) {
 		// Catalog rows are referenced without ON DELETE CASCADE (gear by

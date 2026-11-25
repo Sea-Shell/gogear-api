@@ -702,6 +702,7 @@ func DeleteUser(c *gin.Context) {
 
 	log := c.MustGet("logger").(*zap.SugaredLogger)
 	db := c.MustGet("db").(*sql.DB)
+	evidence := erasureRegistryOf(c)
 
 	targetID, ok := parseUserID(c, log)
 	if !ok {
@@ -742,6 +743,16 @@ func DeleteUser(c *gin.Context) {
 		return
 	}
 
+	// Before the first write, the committed state of the gear and closures that
+	// the steps below delete is captured for the review decisions in flight
+	// (ADR-005 D-7, ARS-001 section 4, "In-flight erasure evidence"). Everything
+	// above only read, so this reads exactly the last committed state; a
+	// failure here rolls back with nothing written.
+	if err := evidence.captureAccountDeletion(ctx, tx, targetID); err != nil {
+		internalError(c, log, err)
+		return
+	}
+
 	// Dependent rows are removed explicitly, children before parents: with
 	// foreign keys enforced, the registrations and loadouts of the user would
 	// otherwise block the final delete.
@@ -753,12 +764,6 @@ func DeleteUser(c *gin.Context) {
 	// row goes, and its review round is kept. A hidden row this list misses is
 	// not published: the CHECKs of migration 000013 refuse a hidden row without
 	// a creator, so the final delete fails and the transaction rolls back.
-	//
-	// Not here yet (ADR-005 D-7, ARS-001 section 4, "In-flight erasure
-	// evidence"): the capture of what these deletes erase, for review decisions
-	// that are in flight. It must run after BEGIN and before the first write of
-	// this transaction, so it is a separate piece of milestone D, not a missing
-	// step of this list.
 	const ownedRegistrations = `SELECT userGearRegistrationId FROM user_gear_registrations WHERE userId = ?`
 	steps := []struct{ name, query string }{
 		{"container links", `DELETE FROM user_container_registration WHERE userContainerId IN (` + ownedRegistrations + `) OR userGearRegistrationId IN (` + ownedRegistrations + `)`},
