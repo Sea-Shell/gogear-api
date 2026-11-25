@@ -47,6 +47,12 @@ type UserGear struct {
 	UnitWeight           *int64  `json:"unit_weight"`
 	WeightSource         string  `json:"weight_source"`
 	ClosetCount          int64   `json:"closet_count"`
+
+	// The gear's state for its owner (ARS-001 section 3): "approved", or
+	// "private", "waiting" or "not_approved" for the owner's own gear.
+	// GearStateReason is the decline reason, null unless "not_approved".
+	GearCatalogState string  `json:"gear_catalog_state" enums:"approved,private,waiting,not_approved"`
+	GearStateReason  *string `json:"gear_state_reason"`
 }
 
 // UserGearLink represents the link between a user and their gear. On update

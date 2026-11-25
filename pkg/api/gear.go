@@ -1,7 +1,9 @@
 package endpoints
 
 import (
+	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
@@ -24,6 +26,84 @@ import (
 // Container status is read only through this view, in the reported value, the
 // container filter and its count, so they cannot disagree (BR-021 AC-3).
 const gearCapabilityJoin = ` LEFT JOIN gear_container_capability ON gear_container_capability.gearId = gear.gearId`
+
+// gearListFrom is the one FROM clause of the catalog gear list and search.
+const gearListFrom = ` FROM gear
+        LEFT JOIN manufacture ON gear.gearManufactureId = manufacture.manufactureId
+        LEFT JOIN gear_top_category ON gear.gearTopCategoryId = gear_top_category.topCategoryId
+        LEFT JOIN gear_category ON gear.gearCategoryId = gear_category.categoryId` + gearCapabilityJoin
+
+// readGearPage reads one page of the gear that is visible to caller and
+// matches conditions (all of them), and the number of such gear. The count and
+// the page come from one snapshot, so a list never disagrees with its own
+// total because an approval committed between the two statements (OC-002 G-4).
+// The order is by ID: with a filtered, indexed scan SQLite promises no order,
+// and a page boundary must not move between requests.
+func readGearPage(ctx context.Context, db *sql.DB, caller int64, conditions []string, args []any, offset, limit int) ([]models.GearListItem, int, error) {
+	visible, visibleArgs := gearVisibleSQL("gear", caller)
+	whereClause := " WHERE " + strings.Join(append([]string{visible}, conditions...), " AND ")
+	args = append(visibleArgs, args...)
+
+	var gearList []models.GearListItem
+	var total int
+	err := readSnapshot(ctx, db, func(q sqlRunner) error {
+		if err := q.QueryRowContext(ctx, "SELECT COUNT(*)"+gearListFrom+whereClause, args...).Scan(&total); err != nil {
+			return fmt.Errorf("count gear: %w", err)
+		}
+
+		var paramGear models.GearListItem
+		fields := utils.GetDBFieldNames(reflect.TypeOf(paramGear))
+		rows, err := q.QueryContext(ctx,
+			"SELECT "+strings.Join(fields, ", ")+gearListFrom+whereClause+" ORDER BY gear.gearId LIMIT ?, ?",
+			append(args[:len(args):len(args)], offset, limit)...)
+		if err != nil {
+			return fmt.Errorf("list gear: %w", err)
+		}
+		defer rows.Close()
+
+		dest, err := utils.GetScanFields(paramGear)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			if err := rows.Scan(dest...); err != nil {
+				return fmt.Errorf("scan gear: %w", err)
+			}
+			for i := 0; i < reflect.TypeOf(paramGear).NumField(); i++ {
+				reflect.ValueOf(&paramGear).Elem().Field(i).Set(reflect.ValueOf(dest[i]).Elem())
+			}
+			gearList = append(gearList, paramGear)
+		}
+		return rows.Err()
+	})
+	return gearList, total, err
+}
+
+// readFullGear reads one gear for caller. Gear that does not exist and gear
+// the caller cannot see both give sql.ErrNoRows.
+func readFullGear(ctx context.Context, db *sql.DB, caller, gearID int64) (*models.FullGear, error) {
+	var full models.FullGear
+	visible, visibleArgs := gearVisibleSQL("gear", caller)
+	fields := utils.GetDBFieldNames(reflect.TypeOf(full))
+	row := db.QueryRowContext(ctx,
+		"SELECT "+strings.Join(fields, ", ")+` FROM gear
+        LEFT JOIN manufacture ON gear.gearManufactureId = manufacture.manufactureId
+        LEFT JOIN gear_top_category ON gear.gearTopCategoryId = gear_top_category.topCategoryId
+        LEFT JOIN gear_category ON gear.gearCategoryId = gear_category.categoryId`+gearCapabilityJoin+
+			" WHERE gear.gearId = ? AND "+visible+" LIMIT 1", append([]any{gearID}, visibleArgs...)...)
+
+	dest, err := utils.GetScanFields(full)
+	if err != nil {
+		return nil, err
+	}
+	if err := row.Scan(dest...); err != nil {
+		return nil, err
+	}
+	for i := 0; i < reflect.TypeOf(full).NumField(); i++ {
+		reflect.ValueOf(&full).Elem().Field(i).Set(reflect.ValueOf(dest[i]).Elem())
+	}
+	return &full, nil
+}
 
 // ListGear lists gear in the database
 //
@@ -122,88 +202,14 @@ func ListGear(c *gin.Context) {
 		}
 	}
 
-	whereClause := ""
-	if len(conditions) > 0 {
-		whereClause = " WHERE " + strings.Join(conditions, " AND ")
-	}
-
-	baseCountQuery := "SELECT COUNT(*) FROM gear" + gearCapabilityJoin
-	countQuery := baseCountQuery + whereClause
-
-	var totalCount int
-	err = db.QueryRow(countQuery, queryParams...).Scan(&totalCount)
+	callerID := c.MustGet("user_id_int64").(int64)
+	gearList, totalCount, err := readGearPage(c.Request.Context(), db, callerID, conditions, queryParams, (pageInt-1)*limitInt, limitInt)
 	if err != nil {
-		log.Errorf("Error getting GearCount database: %#v", err)
+		log.Errorf("Error reading gear list: %#v", err)
 		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
 		return
 	}
-
-	start := strconv.Itoa((pageInt - 1) * limitInt)
 	totalPages := int(math.Ceil(float64(totalCount) / float64(limitInt)))
-
-	startInt, err := strconv.Atoi(start)
-	if err != nil {
-		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-		return
-	}
-
-	var paramGear models.GearListItem
-	fields := utils.GetDBFieldNames(reflect.TypeOf(paramGear))
-
-	baseQuery := fmt.Sprintf(`SELECT %s FROM gear
-        LEFT JOIN manufacture ON gear.gearManufactureId = manufacture.manufactureId
-        LEFT JOIN gear_top_category ON gear.gearTopCategoryId = gear_top_category.topCategoryId
-        LEFT JOIN gear_category ON gear.gearCategoryId = gear_category.categoryId`+gearCapabilityJoin,
-		strings.Join(fields, ", "))
-
-	queryLimit := fmt.Sprintf(" LIMIT %v, %v", startInt, limitInt)
-
-	query := baseQuery + whereClause + queryLimit
-
-	log.Debugf("Query: %s", query)
-
-	rows, err := db.Query(query, queryParams...)
-	if err != nil {
-		log.Errorf("Query error: %#v", err.Error())
-		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-		return
-	}
-	defer rows.Close()
-
-	dest, err := utils.GetScanFields(paramGear)
-	if err != nil {
-		log.Errorf("Error getting destination arguments: %#v", err)
-		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-		return
-	}
-
-	var gearList []models.GearListItem
-
-	for rows.Next() {
-		err = rows.Scan(dest...)
-		if err != nil {
-			if err == sql.ErrNoRows {
-				log.Errorf("No gear found")
-				c.IndentedJSON(http.StatusNotFound, models.Error{Error: "No results"})
-				return
-			}
-			log.Errorf("Scan error: %#v", err)
-			c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-			return
-		}
-
-		for i := 0; i < reflect.TypeOf(paramGear).NumField(); i++ {
-			reflect.ValueOf(&paramGear).Elem().Field(i).Set(reflect.ValueOf(dest[i]).Elem())
-		}
-
-		gearList = append(gearList, paramGear)
-	}
-
-	if err := rows.Err(); err != nil {
-		log.Errorf("Row iteration error: %#v", err)
-		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-		return
-	}
 
 	payload := models.ResponsePayload{
 		TotalItemCount: totalCount,
@@ -233,7 +239,7 @@ func ListGear(c *gin.Context) {
 		*payload.PrevPage = prevPage.String()
 	}
 
-	log.Infof("successfully fetched gear with id: %s, gearName: %s", paramGear.GearID, paramGear.GearName)
+	log.Infof("successfully fetched %d of %d gear", len(gearList), totalCount)
 	c.IndentedJSON(http.StatusOK, payload)
 }
 
@@ -328,88 +334,14 @@ func SearchGear(c *gin.Context) {
 		queryArgs = append(queryArgs, likePattern)
 	}
 
-	whereClause := ""
-	if len(conditions) > 0 {
-		whereClause = " WHERE " + strings.Join(conditions, " OR ")
-	}
-
-	baseCountQuery := "SELECT COUNT(*) FROM gear"
-	countQuery := baseCountQuery + whereClause
-
-	var totalCount int
-	err = db.QueryRow(countQuery, queryArgs...).Scan(&totalCount)
+	callerID := c.MustGet("user_id_int64").(int64)
+	gearList, totalCount, err := readGearPage(c.Request.Context(), db, callerID, conditions, queryArgs, (pageInt-1)*limitInt, limitInt)
 	if err != nil {
-		log.Errorf("Error getting GearCount database: %#v", err)
+		log.Errorf("Error reading gear search: %#v", err)
 		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
 		return
 	}
-
-	start := strconv.Itoa((pageInt - 1) * limitInt)
 	totalPages := int(math.Ceil(float64(totalCount) / float64(limitInt)))
-
-	startInt, err := strconv.Atoi(start)
-	if err != nil {
-		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-		return
-	}
-
-	var paramGear models.GearListItem
-	fields := utils.GetDBFieldNames(reflect.TypeOf(paramGear))
-
-	baseQuery := fmt.Sprintf(`SELECT %s FROM gear
-        LEFT JOIN manufacture ON gear.gearManufactureId = manufacture.manufactureId
-        LEFT JOIN gear_top_category ON gear.gearTopCategoryId = gear_top_category.topCategoryId
-        LEFT JOIN gear_category ON gear.gearCategoryId = gear_category.categoryId`+gearCapabilityJoin,
-		strings.Join(fields, ", "))
-
-	queryLimit := fmt.Sprintf(" LIMIT %v, %v", startInt, limitInt)
-
-	query := baseQuery + whereClause + queryLimit
-
-	log.Debugf("Query: %s", query)
-
-	rows, err := db.Query(query, queryArgs...)
-	if err != nil {
-		log.Errorf("Query error: %#v", err.Error())
-		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-		return
-	}
-	defer rows.Close()
-
-	dest, err := utils.GetScanFields(paramGear)
-	if err != nil {
-		log.Errorf("Error getting destination arguments: %#v", err)
-		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-		return
-	}
-
-	var gearList []models.GearListItem
-
-	for rows.Next() {
-		err = rows.Scan(dest...)
-		if err != nil {
-			if err == sql.ErrNoRows {
-				log.Errorf("No gear found")
-				c.IndentedJSON(http.StatusNotFound, models.Error{Error: "No results"})
-				return
-			}
-			log.Errorf("Scan error: %#v", err)
-			c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-			return
-		}
-
-		for i := 0; i < reflect.TypeOf(paramGear).NumField(); i++ {
-			reflect.ValueOf(&paramGear).Elem().Field(i).Set(reflect.ValueOf(dest[i]).Elem())
-		}
-
-		gearList = append(gearList, paramGear)
-	}
-
-	if err := rows.Err(); err != nil {
-		log.Errorf("Row iteration error: %#v", err)
-		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-		return
-	}
 
 	payload := models.ResponsePayload{
 		TotalItemCount: totalCount,
@@ -439,7 +371,7 @@ func SearchGear(c *gin.Context) {
 		*payload.PrevPage = prevPage.String()
 	}
 
-	log.Infof("successfully fetched gear with id: %s, gearName: %s", paramGear.GearID, paramGear.GearName)
+	log.Infof("successfully fetched %d of %d gear", len(gearList), totalCount)
 	c.IndentedJSON(http.StatusOK, payload)
 }
 
@@ -469,20 +401,17 @@ func GetGear(c *gin.Context) {
 		return
 	}
 
-	var extraSQL []string
-	extraSQL = append(extraSQL, " LEFT JOIN manufacture ON gear.gearManufactureId = manufacture.manufactureId ")
-	extraSQL = append(extraSQL, " LEFT JOIN gear_top_category ON gear.gearTopCategoryId = gear_top_category.topCategoryId ")
-	extraSQL = append(extraSQL, "  LEFT JOIN gear_category ON gear.gearCategoryId = gear_category.categoryId ")
-	extraSQL = append(extraSQL, gearCapabilityJoin+" ")
-
-	results, err := utils.GenericGet[models.FullGear]("gear", urlParameter, extraSQL, db)
+	// Gear the caller cannot see is read as no row: the same response as an
+	// unknown ID (OC-002 G-2).
+	callerID := c.MustGet("user_id_int64").(int64)
+	results, err := readFullGear(c.Request.Context(), db, callerID, int64(urlParameter))
 	if err != nil {
-		log.Errorf("Unable to get %s with id: %s. Error: %#v", function, urlParameter, err)
+		log.Errorf("Unable to get %s with id: %d. Error: %#v", function, urlParameter, err)
 		c.IndentedJSON(http.StatusBadRequest, models.Error{Error: err.Error()})
 		return
 	}
 
-	log.Infof("Successfully fetched %s with ID %s", function, urlParameter)
+	log.Infof("Successfully fetched %s with ID %d", function, urlParameter)
 	c.IndentedJSON(http.StatusOK, results)
 }
 
@@ -510,6 +439,24 @@ func InsertGear(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
 		log.Error(err.Error())
 		return
+	}
+
+	// A maker that is not approved (a pending maker of someone's contribution
+	// or private item) is an unknown reference, so approved gear can never
+	// publish its name (OC-002 G-3). An unknown maker gets the same answer.
+	var named struct {
+		ManufactureID int64 `json:"gear_manufacture_id"`
+	}
+	if json.Unmarshal(data, &named) == nil {
+		approved, err := makerApproved(c.Request.Context(), db, named.ManufactureID)
+		if err != nil {
+			catalogInsertFailed(c, log, err)
+			return
+		}
+		if !approved {
+			c.JSON(http.StatusBadRequest, models.Error{Error: errInvalidReference.Error()})
+			return
+		}
 	}
 
 	inserted, err := utils.GenericInsert[models.GearInput]("gear", data, db)
@@ -567,6 +514,12 @@ func UpdateGear(c *gin.Context) {
 	}
 
 	u := catalogUpdate{table: "gear", idColumn: "gearId"}
+	if body.ManufactureID != nil {
+		makerID := *body.ManufactureID
+		u.refsApproved = func(ctx context.Context, q sqlRunner) (bool, error) {
+			return makerApproved(ctx, q, makerID)
+		}
+	}
 	for _, f := range []struct {
 		column string
 		value  any

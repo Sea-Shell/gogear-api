@@ -185,34 +185,51 @@ func InsertUserGear(c *gin.Context) {
 	}
 	// On insert a null new field is the same as an absent one.
 	ctx := c.Request.Context()
-	fields, err := parseRegistrationFields(data, false)
-	if err != nil {
-		// An unknown gear is 404 before a malformed field is 400 (ARS-001 section 1).
-		var exists bool
-		if qerr := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM gear WHERE gearId = ?)`, body.GearID).Scan(&exists); qerr == nil && !exists {
-			respondUserGearError(c, log, errGearNotFound)
-			return
-		}
-		c.IndentedJSON(http.StatusBadRequest, models.Error{Error: err.Error()})
-		return
-	}
+	fields, fieldsErr := parseRegistrationFields(data, false)
 
 	// The owner is the caller. A registration ID in the body is not read.
-	// Gear existence is enforced by the foreign key: a gear ID that is not in
-	// the catalog is 404 (see gearReferenceError).
-	closetCount := int64(1)
-	if fields.closetCount != nil {
-		closetCount = *fields.closetCount
+	// Gear the caller cannot see (unknown, or someone else's private item or
+	// unapproved contribution) is 404 with one body, before a malformed field
+	// is 400 (ARS-001 section 1, OC-002 G-3). The check and the insert run in
+	// one transaction, so the answer is decided within this operation (G-4);
+	// the database trigger on the registration remains the backstop.
+	err = inTx(ctx, db, func(tx *sql.Tx) error {
+		visible, err := gearVisibleTo(ctx, tx, body.GearID, callerID)
+		if err != nil {
+			return err
+		}
+		if !visible {
+			return errGearNotFound
+		}
+		if fieldsErr != nil {
+			return badRequest(fieldsErr.Error())
+		}
+		closetCount := int64(1)
+		if fields.closetCount != nil {
+			closetCount = *fields.closetCount
+		}
+		var measured, source any // NULL unless the request gave both
+		if fields.measured == measuredSet {
+			measured, source = fields.measuredWeight, fields.measuredSource
+		}
+		_, err = tx.ExecContext(ctx,
+			`INSERT INTO user_gear_registrations (gearId, userId, maxContainerWeight, closetCount, measuredWeight, measuredWeightSource)
+			 VALUES (?, ?, ?, ?, ?, ?)`,
+			body.GearID, callerID, body.MaxContainerWeight, closetCount, measured, source)
+		if err != nil {
+			return gearReferenceError(ctx, tx, body.GearID, err)
+		}
+		return nil
+	})
+	if isTriggerViolation(err) {
+		// The visibility check above runs in the same transaction, so the
+		// trigger can only fire if that check is missing or wrong. Answer as
+		// the rule does and log it (ARS-001 section 1).
+		log.Errorf("registration insert refused by the gear visibility trigger (a handler check is missing): %v", err)
+		err = errGearNotFound
 	}
-	var measured, source any // NULL unless the request gave both
-	if fields.measured == measuredSet {
-		measured, source = fields.measuredWeight, fields.measuredSource
-	}
-	if _, err := db.ExecContext(ctx,
-		`INSERT INTO user_gear_registrations (gearId, userId, maxContainerWeight, closetCount, measuredWeight, measuredWeightSource)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		body.GearID, callerID, body.MaxContainerWeight, closetCount, measured, source); err != nil {
-		respondUserGearError(c, log, gearReferenceError(ctx, db, body.GearID, err))
+	if err != nil {
+		respondUserGearError(c, log, err)
 		return
 	}
 

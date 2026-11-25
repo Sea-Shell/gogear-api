@@ -178,7 +178,9 @@ const itemSelect = `SELECT li.loadoutItemId, li.loadoutId,
 	li.placeId, li.ticked,
 	CASE WHEN li.detachedReason = 'registration_deleted' THEN NULL WHEN g.gearWeight > 0 THEN g.gearWeight END,
 	iw.unitWeight, COALESCE(iw.weightSource, 'none'),
-	r.measuredWeight, r.measuredWeightSource, r.closetCount, li.consumable
+	r.measuredWeight, r.measuredWeightSource, r.closetCount, li.consumable,
+	CASE WHEN li.detachedReason = 'registration_deleted' THEN NULL ELSE g.gearCatalogState END,
+	CASE WHEN li.detachedReason = 'registration_deleted' THEN NULL WHEN g.gearCatalogState = 'not_approved' THEN g.gearStateReason END
 FROM loadout_items li
 LEFT JOIN user_gear_registrations r ON r.userGearRegistrationId = li.registrationId
 LEFT JOIN gear g ON g.gearId = COALESCE(r.gearId, li.detachedGearId)
@@ -193,7 +195,8 @@ func scanLoadoutItem(r rowScanner) (*models.LoadoutItem, error) {
 		&it.UsergearRegistrationID, &it.RegistrationExists, &it.DetachedReason,
 		&it.GearName, &it.ManufactureName, &it.CategoryName, &it.TopCategoryName,
 		&it.PlaceID, &it.Ticked, &it.CatalogWeight, &it.UnitWeight, &it.WeightSource,
-		&it.MeasuredWeight, &it.MeasuredWeightSource, &it.ClosetCount, &it.Consumable); err != nil {
+		&it.MeasuredWeight, &it.MeasuredWeightSource, &it.ClosetCount, &it.Consumable,
+		&it.GearCatalogState, &it.GearStateReason); err != nil {
 		return nil, err
 	}
 	return &it, nil
@@ -240,14 +243,17 @@ func LoadoutItemsOwned(ctx context.Context, db sqlRunner, loadoutID, userID int6
 }
 
 // LoadoutItemsPublic returns the items of a loadout already known to be public.
-// An item is listed only if it has a current gear row (BR-016 AC-5). The result
-// is never nil, so it encodes as [] when empty.
+// An item is listed only if it has a current gear row (BR-016 AC-5) and that
+// gear is approved: an item whose gear is a private item or an unapproved
+// contribution is left out, with no detail of it (OC-002 G-5, BR-016 AC-6,
+// BR-037 AC-6). The loadout's total weight is not read here and still counts
+// the left-out items. The result is never nil, so it encodes as [] when empty.
 func LoadoutItemsPublic(db *sql.DB, loadoutID int64) (*[]models.LoadoutItemPublic, error) {
 	rows, err := db.Query(
 		`SELECT li.loadoutItemId, li.loadoutId, g.gearId, li.quantity, li.notes, COALESCE(li.detachedGearName, g.gearName)
 		 FROM loadout_items li
 		 LEFT JOIN user_gear_registrations r ON r.userGearRegistrationId = li.registrationId
-		 JOIN gear g ON g.gearId = COALESCE(r.gearId, li.detachedGearId)
+		 JOIN gear g ON g.gearId = COALESCE(r.gearId, li.detachedGearId) AND `+gearApprovedSQL("g")+`
 		 WHERE li.loadoutId = ? ORDER BY li.loadoutItemId`, loadoutID)
 	if err != nil {
 		return nil, fmt.Errorf("query public loadout items: %w", err)

@@ -21,6 +21,12 @@ type Gear struct {
 	GearLength         *int32 `json:"gear_length" db:"gear.gearLength"`
 	GearWidth          *int32 `json:"gear_width" db:"gear.gearWidth"`
 	GearStatus         *bool  `json:"gear_status" db:"gear.gearStatus"`
+	// GearCatalogState is the gear's state for the caller (ARS-001 section 3):
+	// "approved" for catalog gear, or "private", "waiting" or "not_approved"
+	// for the caller's own gear. GearStateReason is the decline reason, null
+	// unless the state is "not_approved".
+	GearCatalogState string  `json:"gear_catalog_state" db:"gear.gearCatalogState" enums:"approved,private,waiting,not_approved"`
+	GearStateReason  *string `json:"gear_state_reason" db:"CASE WHEN gear.gearCatalogState = 'not_approved' THEN gear.gearStateReason END"`
 }
 
 // GearInput is the request body for creating a gear item. It has no container
@@ -72,9 +78,14 @@ type FullGear struct {
 	CategoryID            int64  `json:"category_id" db:"gear_category.categoryId"`
 	CategoryName          string `json:"category_name" db:"gear_category.categoryName"`
 	CategoryTopCategoryID int64  `json:"category_top_category_id" db:"gear_category.categoryTopCategoryId"`
+
+	// The gear's state for the caller; see Gear.
+	GearCatalogState string  `json:"gear_catalog_state" db:"gear.gearCatalogState" enums:"approved,private,waiting,not_approved"`
+	GearStateReason  *string `json:"gear_state_reason" db:"CASE WHEN gear.gearCatalogState = 'not_approved' THEN gear.gearStateReason END"`
 }
 
-// GearListItem represents a gear list item.
+// GearListItem represents a gear list item. GearCatalogState is "approved" for
+// every item except the caller's own unapproved gear (ARS-001 section 3).
 type GearListItem struct {
 	GearID                int64  `json:"gear_id" db:"gear.gearId"`
 	GearTopCategoryID     int64  `json:"gear_top_category_id" db:"gear.gearTopCategoryId"`
@@ -92,6 +103,8 @@ type GearListItem struct {
 	CategoryID            int64  `json:"category_id" db:"gear_category.categoryId"`
 	CategoryName          string `json:"category_name" db:"gear_category.categoryName"`
 	CategoryTopCategoryID int64  `json:"category_top_category_id" db:"gear_category.categoryTopCategoryId"`
+
+	GearCatalogState string `json:"gear_catalog_state" db:"gear.gearCatalogState" enums:"approved,private,waiting,not_approved"`
 }
 
 // Measurement represents a measurement value with its unit.

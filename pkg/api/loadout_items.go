@@ -120,11 +120,14 @@ func InsertLoadoutItem(c *gin.Context) {
 		} else {
 			// Legacy path (ADR-004 D-2): the lowest registration of this gear
 			// that the caller owns, else a legacy item reading the gear live.
-			var exists bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM gear WHERE gearId = ?)`, *body.GearID).Scan(&exists); err != nil {
+			// Gear the caller cannot see is unknown, as for a registration
+			// (OC-002 G-3): a legacy item reads its gear live and would
+			// otherwise publish it to the loadout's reader.
+			visible, err := gearVisibleTo(ctx, tx, *body.GearID, userID)
+			if err != nil {
 				return err
 			}
-			if !exists {
+			if !visible {
 				return errGearNotFound
 			}
 			var lowest sql.NullInt64

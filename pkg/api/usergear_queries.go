@@ -52,7 +52,8 @@ const userGearColumns = `ugr.userGearRegistrationId, ugr.gearId, ugr.userId, ugr
 	COALESCE(m.manufactureId, 0), COALESCE(m.manufactureName, ''),
 	COALESCE(t.topCategoryId, 0), COALESCE(t.topCategoryName, ''), COALESCE(t.topCategoryIcon, ''),
 	COALESCE(c.categoryId, 0), COALESCE(c.categoryName, ''), COALESCE(c.categoryTopCategoryId, 0),
-	ugr.measuredWeight, ugr.measuredWeightSource, w.unitWeight, COALESCE(w.weightSource, 'none'), ugr.closetCount`
+	ugr.measuredWeight, ugr.measuredWeightSource, w.unitWeight, COALESCE(w.weightSource, 'none'), ugr.closetCount,
+	COALESCE(g.gearCatalogState, ''), CASE WHEN g.gearCatalogState = 'not_approved' THEN g.gearStateReason END`
 
 // userGearCatalogJoins joins the one-to-one catalog and owner rows.
 const userGearCatalogJoins = `
@@ -86,7 +87,8 @@ func scanUserGear(r rowScanner) (models.UserGear, error) {
 		&x.ManufactureID, &x.ManufactureName,
 		&x.TopCategoryID, &x.TopCategoryName, &x.TopCategoryIcon,
 		&x.CategoryID, &x.CategoryName, &x.CategoryTopCategoryID,
-		&x.MeasuredWeight, &x.MeasuredWeightSource, &x.UnitWeight, &x.WeightSource, &x.ClosetCount)
+		&x.MeasuredWeight, &x.MeasuredWeightSource, &x.UnitWeight, &x.WeightSource, &x.ClosetCount,
+		&x.GearCatalogState, &x.GearStateReason)
 	return x, err
 }
 

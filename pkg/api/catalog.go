@@ -1,6 +1,7 @@
 package endpoints
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -80,6 +81,26 @@ type catalogUpdate struct {
 	table, idColumn string
 	set             []string // column names
 	values          []any
+	// refsApproved, when set, runs after the target, body ID and field checks
+	// and before the write. False means the request names a record that is not
+	// approved catalog data, which is answered as an unknown reference
+	// (OC-002 G-3).
+	refsApproved func(ctx context.Context, q sqlRunner) (bool, error)
+}
+
+// catalogRowApproved is the condition on the target row of an admin catalog
+// update or delete by ID (ADR-005 D-2): gear and makers that are not approved
+// are answered 404, exactly as for an unknown ID (OC-002 G-1), the admin's own
+// included, because they are not catalog data (BR-037 AC-8). Categories and
+// top categories have no such state.
+func catalogRowApproved(table string) string {
+	switch table {
+	case "gear":
+		return gearApprovedSQL("gear")
+	case "manufacture":
+		return makerApprovedSQL("manufacture")
+	}
+	return "1 = 1"
 }
 
 func (u *catalogUpdate) add(column string, value any) {
@@ -134,8 +155,9 @@ func (u *catalogUpdate) apply(c *gin.Context, id int64, bodyID *int64) {
 	log := c.MustGet("logger").(*zap.SugaredLogger)
 	db := c.MustGet("db").(*sql.DB)
 
+	approved := catalogRowApproved(u.table)
 	var exists bool
-	if err := db.QueryRow(fmt.Sprintf("SELECT EXISTS(SELECT 1 FROM %s WHERE %s = ?)", u.table, u.idColumn), id).Scan(&exists); err != nil {
+	if err := db.QueryRow(fmt.Sprintf("SELECT EXISTS(SELECT 1 FROM %s WHERE %s = ? AND %s)", u.table, u.idColumn, approved), id).Scan(&exists); err != nil {
 		log.Error(err.Error())
 		c.JSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
 		return
@@ -155,7 +177,19 @@ func (u *catalogUpdate) apply(c *gin.Context, id int64, bodyID *int64) {
 		c.JSON(http.StatusBadRequest, models.Error{Error: "no updatable fields in request body"})
 		return
 	}
-	query := fmt.Sprintf("UPDATE %s SET %s WHERE %s = ?", u.table, strings.Join(u.set, ", "), u.idColumn)
+	if u.refsApproved != nil {
+		ok, err := u.refsApproved(c.Request.Context(), db)
+		if err != nil {
+			log.Error(err.Error())
+			c.JSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
+			return
+		}
+		if !ok {
+			c.JSON(http.StatusBadRequest, models.Error{Error: errInvalidReference.Error()})
+			return
+		}
+	}
+	query := fmt.Sprintf("UPDATE %s SET %s WHERE %s = ? AND %s", u.table, strings.Join(u.set, ", "), u.idColumn, approved)
 	res, err := db.Exec(query, append(u.values, id)...)
 	if err != nil {
 		if isForeignKeyViolation(err) {
@@ -203,8 +237,10 @@ func deleteCatalogRow(c *gin.Context, table, idColumn, nameColumn, param, label 
 	}
 	defer tx.Rollback()
 
+	// Gear and makers that are not approved are not found, as for an unknown ID.
+	approved := catalogRowApproved(table)
 	var name string
-	err = tx.QueryRow(fmt.Sprintf("SELECT %s FROM %s WHERE %s = ?", nameColumn, table, idColumn), id).Scan(&name)
+	err = tx.QueryRow(fmt.Sprintf("SELECT %s FROM %s WHERE %s = ? AND %s", nameColumn, table, idColumn, approved), id).Scan(&name)
 	if errors.Is(err, sql.ErrNoRows) {
 		c.JSON(http.StatusNotFound, models.Error{Error: "not found"})
 		return
@@ -213,7 +249,7 @@ func deleteCatalogRow(c *gin.Context, table, idColumn, nameColumn, param, label 
 		fail(err)
 		return
 	}
-	res, err := tx.Exec(fmt.Sprintf("DELETE FROM %s WHERE %s = ?", table, idColumn), id)
+	res, err := tx.Exec(fmt.Sprintf("DELETE FROM %s WHERE %s = ? AND %s", table, idColumn, approved), id)
 	if isForeignKeyViolation(err) {
 		// Catalog rows are referenced without ON DELETE CASCADE (gear by
 		// registrations and loadout items, categories and manufacturers by

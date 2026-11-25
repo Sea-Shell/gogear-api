@@ -41,9 +41,12 @@ func GetManufacture(c *gin.Context) {
 	var paramManufacturer models.Manufacture
 	fields := utils.GetDBFieldNames(reflect.TypeOf(paramManufacturer))
 
-	baseQuery := fmt.Sprintf("SELECT %s FROM manufacture WHERE manufactureID = ? LIMIT 1", strings.Join(fields, ", "))
+	// A maker the caller cannot see is read as no row: the same response as an
+	// unknown ID (OC-002 G-2).
+	visible, visibleArgs := makerVisibleSQL("manufacture", c.MustGet("user_id_int64").(int64))
+	baseQuery := fmt.Sprintf("SELECT %s FROM manufacture WHERE manufactureID = ? AND %s LIMIT 1", strings.Join(fields, ", "), visible)
 
-	row := db.QueryRow(baseQuery, manufacture)
+	row := db.QueryRow(baseQuery, append([]any{manufacture}, visibleArgs...)...)
 
 	dest, err := utils.GetScanFields(paramManufacturer)
 	if err != nil {
@@ -146,84 +149,53 @@ func ListManufacture(c *gin.Context) {
 		}
 	}
 
-	whereClause := ""
+	// The visibility rule is always applied; the requested IDs narrow it.
+	visible, visibleArgs := makerVisibleSQL("manufacture", c.MustGet("user_id_int64").(int64))
+	whereClause := " WHERE " + visible
 	if len(conditions) > 0 {
-		whereClause = " WHERE " + strings.Join(conditions, " OR ")
+		whereClause += " AND (" + strings.Join(conditions, " OR ") + ")"
 	}
-
-	baseCountQuery := "SELECT COUNT(*) FROM manufacture"
-	countQuery := baseCountQuery + whereClause
-
-	var totalCount int
-	err = db.QueryRow(countQuery, manufactureParams...).Scan(&totalCount)
-	if err != nil {
-		log.Errorf("Error getting GearCount database: %#v", err)
-		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-		return
-	}
-
-	start := strconv.Itoa((pageInt - 1) * limitInt)
-	totalPages := int(math.Ceil(float64(totalCount) / float64(limitInt)))
-
-	startInt, err := strconv.Atoi(start)
-	if err != nil {
-		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-		return
-	}
-
-	var paramManufacturer models.Manufacture
-	fields := utils.GetDBFieldNames(reflect.TypeOf(paramManufacturer))
-
-	baseQuery := fmt.Sprintf(`SELECT %s FROM manufacture`, strings.Join(fields, ", "))
-
-	queryLimit := " LIMIT ?, ?"
-
-	query := baseQuery + whereClause + queryLimit
-
-	log.Debugf("Query: %s | Params: %#v", query, append(manufactureParams, startInt, limitInt))
-
-	rows, err := db.Query(query, append(manufactureParams, startInt, limitInt)...)
-	if err != nil {
-		log.Errorf("Query error: %#v", err.Error())
-		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-		return
-	}
-	defer rows.Close()
-
-	dest, err := utils.GetScanFields(paramManufacturer)
-	if err != nil {
-		log.Errorf("Error getting destination arguments: %#v", err)
-		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-		return
-	}
+	manufactureParams = append(visibleArgs, manufactureParams...)
 
 	var manufactureList []models.Manufacture
+	var totalCount int
+	var paramManufacturer models.Manufacture
+	fields := utils.GetDBFieldNames(reflect.TypeOf(paramManufacturer))
+	start := (pageInt - 1) * limitInt
 
-	for rows.Next() {
-		err = rows.Scan(dest...)
+	// The count and the page come from one snapshot (OC-002 G-4).
+	err = readSnapshot(c.Request.Context(), db, func(q sqlRunner) error {
+		if err := q.QueryRowContext(c.Request.Context(), "SELECT COUNT(*) FROM manufacture"+whereClause, manufactureParams...).Scan(&totalCount); err != nil {
+			return fmt.Errorf("count manufacture: %w", err)
+		}
+		query := fmt.Sprintf("SELECT %s FROM manufacture", strings.Join(fields, ", ")) + whereClause + " ORDER BY manufacture.manufactureId LIMIT ?, ?"
+		rows, err := q.QueryContext(c.Request.Context(), query, append(manufactureParams[:len(manufactureParams):len(manufactureParams)], start, limitInt)...)
 		if err != nil {
-			if err == sql.ErrNoRows {
-				log.Errorf("No gear found")
-				c.IndentedJSON(http.StatusNotFound, models.Error{Error: "No results"})
-				return
+			return fmt.Errorf("list manufacture: %w", err)
+		}
+		defer rows.Close()
+
+		dest, err := utils.GetScanFields(paramManufacturer)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			if err := rows.Scan(dest...); err != nil {
+				return fmt.Errorf("scan manufacture: %w", err)
 			}
-			log.Errorf("Scan error: %#v", err)
-			c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-			return
+			for i := 0; i < reflect.TypeOf(paramManufacturer).NumField(); i++ {
+				reflect.ValueOf(&paramManufacturer).Elem().Field(i).Set(reflect.ValueOf(dest[i]).Elem())
+			}
+			manufactureList = append(manufactureList, paramManufacturer)
 		}
-
-		for i := 0; i < reflect.TypeOf(paramManufacturer).NumField(); i++ {
-			reflect.ValueOf(&paramManufacturer).Elem().Field(i).Set(reflect.ValueOf(dest[i]).Elem())
-		}
-
-		manufactureList = append(manufactureList, paramManufacturer)
-	}
-
-	if err := rows.Err(); err != nil {
-		log.Errorf("Row iteration error: %#v", err)
+		return rows.Err()
+	})
+	if err != nil {
+		log.Errorf("Error reading manufacture list: %#v", err)
 		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
 		return
 	}
+	totalPages := int(math.Ceil(float64(totalCount) / float64(limitInt)))
 
 	payload := models.ResponsePayload{
 		TotalItemCount: totalCount,
