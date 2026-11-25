@@ -61,6 +61,20 @@ func gearVisibleTo(ctx context.Context, q sqlRunner, gearID, caller int64) (bool
 	return ok, nil
 }
 
+// makerVisibleTo reports whether makerID exists and is visible to caller
+// (approved, or the caller's own pending maker). A missing and a hidden maker
+// both give false.
+func makerVisibleTo(ctx context.Context, q sqlRunner, makerID, caller int64) (bool, error) {
+	cond, args := makerVisibleSQL("m", caller)
+	var ok bool
+	err := q.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM manufacture m WHERE m.manufactureId = ? AND `+cond+`)`, append([]any{makerID}, args...)...).Scan(&ok)
+	if err != nil {
+		return false, fmt.Errorf("check maker visibility: %w", err)
+	}
+	return ok, nil
+}
+
 // makerApproved reports whether makerID exists and is approved. An admin
 // catalog write names a maker only if it is approved: approved gear that named
 // a pending maker would publish the maker's name (OC-002 G-3). A missing and a

@@ -55,6 +55,7 @@ func RegisterUserGearRoutes(g *gin.RouterGroup) {
 	g.POST("/registration/:usergear/update", UpdateUserGear)
 	g.DELETE("/registration/:usergear/delete", DeleteUserGearRegistration)
 	g.PUT("/insert", InsertUserGear)
+	g.PUT("/new-gear", InsertNewGear)
 }
 
 // RegisterContainerRoutes wires the container link endpoints onto the given

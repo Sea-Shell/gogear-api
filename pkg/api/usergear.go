@@ -480,14 +480,27 @@ func parseRegistrationFields(body []byte, clearable bool) (registrationFields, e
 		f.measured, f.measuredWeight, f.measuredSource = measuredSet, w, src
 	}
 
-	if count, ok := raw["closet_count"]; ok && !isJSONNull(count) {
-		n, valid := wholeGrams(count)
-		if !valid {
-			return f, errors.New("closet_count must be a whole number, at least 1")
-		}
-		f.closetCount = &n
+	count, err := parseClosetCount(raw)
+	if err != nil {
+		return f, err
 	}
+	f.closetCount = count
 	return f, nil
+}
+
+// parseClosetCount reads closet_count from a request body: absent or null is
+// "not named" (nil), anything else must be a whole number of at least 1
+// (BR-036 AC-1). One rule for every write that sets a registration's count.
+func parseClosetCount(raw map[string]json.RawMessage) (*int64, error) {
+	count, ok := raw["closet_count"]
+	if !ok || isJSONNull(count) {
+		return nil, nil
+	}
+	n, valid := wholeGrams(count)
+	if !valid {
+		return nil, errors.New("closet_count must be a whole number, at least 1")
+	}
+	return &n, nil
 }
 
 // wholeGrams parses a JSON number written as a plain integer of at least 1.
