@@ -13,8 +13,10 @@ import (
 // The one write that ends a contribution by pointing its registrations at
 // approved gear: an admin's merge and a contributor's replace (ADR-005 D-4
 // steps 2, 3, 5 and 6; ARS-001 section 4, milestone D; BR-033 AC-4 and AC-8;
-// BR-034 AC-3). Neither route is registered yet: this file holds the part that
-// is settled and shared, so the routes become thin.
+// BR-034 AC-3). The contributor's replace route (ReplaceContribution in
+// contribution.go) is registered and calls replaceContribution; the admin merge
+// route is not registered yet. This file holds the part that is settled and
+// shared, so the routes stay thin.
 //
 // What is here, and what is deliberately not:
 //

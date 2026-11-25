@@ -61,11 +61,12 @@ func RegisterUserGearRoutes(g *gin.RouterGroup) {
 // RegisterContributionRoutes wires the contributor endpoints onto the given
 // group (normally /api/v1/contribution, behind the JWT middleware): any
 // authenticated user, but each route reaches only the caller's own gear. The
-// replace and review routes of milestone D are not registered yet.
+// review routes of milestone D are not registered yet.
 func RegisterContributionRoutes(g *gin.RouterGroup) {
 	g.GET("/list", ListContributions)
 	g.POST("/:gear/update", UpdateContribution)
 	g.POST("/:gear/submit", SubmitContribution)
+	g.POST("/:gear/replace", ReplaceContribution)
 }
 
 // RegisterContainerRoutes wires the container link endpoints onto the given

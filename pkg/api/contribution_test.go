@@ -13,7 +13,7 @@ import (
 // Contributor routes: GET /contribution/list, POST /contribution/:gear/update
 // and POST /contribution/:gear/submit (BR-034 AC-1, AC-2, AC-4 to AC-6; BR-037
 // AC-4, AC-5; ADR-005 D-1 and D-7 "Contributor routes"; ARS-001 section 4,
-// milestone D). Replace is not part of this slice and is not tested.
+// milestone D). Replace is tested in contribution_replace_test.go.
 //
 // The gear and its registrations are created through PUT /usergear/new-gear
 // and moved by the routes under test. Three things have no API yet and are

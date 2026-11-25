@@ -15,14 +15,15 @@ import (
 	zap "go.uber.org/zap"
 )
 
-// Contributor routes: list, edit and send (BR-034 AC-1, AC-2, AC-4 to AC-6;
-// BR-037 AC-4, AC-5; ADR-005 D-1 and D-7 "Contributor routes"; ARS-001 section 4,
-// milestone D). Only the creator reaches any of them. For everyone else, admins
-// included, another user's gear, an unknown ID and the creator's own gear that
-// is not a contribution all answer with the same 404 (OC-002 G-1, G-2).
+// Contributor routes: list, edit, send and replace (BR-034 AC-1 to AC-6;
+// BR-037 AC-4, AC-5; ADR-005 D-1, D-4 and D-7 "Contributor routes"; ARS-001
+// section 4, milestone D). Only the creator reaches any of them. For everyone
+// else, admins included, another user's gear, an unknown ID and the creator's
+// own gear that is not a contribution all answer with the same 404 (OC-002
+// G-1, G-2).
 //
-// Replace (POST /contribution/:gear/replace) is not part of this file, and the
-// review routes are not either.
+// The review routes are not part of this file. The write behind replace is
+// replaceContribution (contribution_close.go).
 //
 // The routes decide only from the state under their own transaction lock
 // (BR-034 AC-6): they make no observation before the lock and keep no
@@ -384,6 +385,83 @@ func SubmitContribution(c *gin.Context) {
 	}
 	log.Infow("contribution sent for review", "gear_id", gearID, "from_state", from, "user_id", callerID)
 	c.IndentedJSON(http.StatusOK, sent)
+}
+
+// parseReplaceTarget reads gear_id, the approved gear that replaces the
+// contribution. A body that is not a JSON object, or has no whole-number
+// gear_id, is a malformed request. A well-formed ID that names no approved gear
+// (zero and negative numbers included) is not malformed: it is the 404 of
+// replaceTarget.
+func parseReplaceTarget(data []byte) (int64, error) {
+	r := newFieldReader(data)
+	id := r.id("gear_id")
+	if r.err != nil {
+		return 0, r.err
+	}
+	if id == nil {
+		return 0, errors.New("gear_id is required")
+	}
+	return *id, nil
+}
+
+// ReplaceContribution swaps the caller's unapproved contribution for approved catalog gear
+//
+//	@Summary		Replace my contribution with approved catalog gear
+//	@Description	Withdraws the caller's waiting or not-approved contribution and makes every one of the caller's registrations of it refer to the approved gear in gear_id. Everything the caller provided is kept: each registration with its measured weight, closet count, container links and own code, and every loadout item and bag with its place, quantity, notes, tick and role. Items whose registration was deleted keep their snapshot and name the new gear. The contribution is deleted (with its new maker, when no other gear uses it) and leaves the admins' list; it is not listed among the caller's contributions afterwards, and its ID is unknown to everyone from then on. Replies with the approved gear and the number of registrations moved. Refusals, in this order: 404 when the contribution is not the caller's (admins included), is gear the caller added directly, is already withdrawn, or is unknown (one body for all of them); 400 when the body has no whole-number gear_id; 404 when gear_id is not approved gear (unknown, private or unapproved); 400 when gear_id is the contribution itself (only the caller's own approved contribution gets this far); 409 for the caller's own approved or merged contribution, and for a private item (send it to the catalog instead). A refused request changes nothing.
+//	@Security		BearerAuth
+//	@Tags			Contributions
+//	@Accept			json
+//	@Produce		json
+//	@Param			gear	path		int								true	"ID of the contribution"
+//	@Param			request	body		models.ContributionReplaceInput	true	"the approved gear to use instead"
+//	@Success		200		{object}	models.ContributionReplaceResult
+//	@Failure		400		{object}	models.Error
+//	@Failure		404		{object}	models.Error
+//	@Failure		409		{object}	models.Error
+//	@Router			/api/v1/contribution/{gear}/replace [post]
+func ReplaceContribution(c *gin.Context) {
+	log := c.MustGet("logger").(*zap.SugaredLogger)
+	db := c.MustGet("db").(*sql.DB)
+	callerID, _ := callerIdentity(c)
+
+	gearID, ok := catalogID(c, "gear")
+	if !ok {
+		return
+	}
+	data, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		respondInternal(c, log, "read body", err)
+		return
+	}
+	targetID, bodyErr := parseReplaceTarget(data)
+
+	var result models.ContributionReplaceResult
+	ctx := c.Request.Context()
+	err = inTx(ctx, db, func(tx *sql.Tx) error {
+		if bodyErr != nil {
+			// Without a target there is nothing for replaceContribution to
+			// check, but the source's 404 still comes before any 400
+			// (ARS-001 section 1), so a caller who may not act on this gear
+			// learns nothing from the shape of the body.
+			if _, err := loadContributionSource(ctx, tx, gearID, callerID); err != nil {
+				return err
+			}
+			return badRequest(bodyErr.Error())
+		}
+		replacedBy, moved, err := replaceContribution(ctx, tx, gearID, targetID, callerID)
+		if err != nil {
+			return err
+		}
+		result = models.ContributionReplaceResult{ReplacedBy: replacedBy, Registrations: moved}
+		return nil
+	})
+	if err != nil {
+		contributionFailed(c, log, "replace", err)
+		return
+	}
+	log.Infow("contribution replaced", "gear_id", gearID, "replaced_by_gear_id", targetID,
+		"registrations", result.Registrations, "user_id", callerID)
+	c.IndentedJSON(http.StatusOK, result)
 }
 
 // contributionFailed answers an error from a contributor route's transaction: a

@@ -908,7 +908,7 @@ func TestAdminCatalogWrites_NonApprovedIsUnknown(t *testing.T) {
 //	owner-gear     returns the caller's own gear data: TestOwnerReads_*
 //	gear-reference accepts a gear ID: TestRegistrationCreate_*, TestLegacyLoadoutItemInsert_*
 //	gear-create    creates gear, and a maker, for the caller; accepts a maker ID: TestNewGear_*
-//	contribution   creator-only list, edit and send of the caller's own gear; anyone else gets
+//	contribution   creator-only list, edit, send and replace of the caller's own gear; anyone else gets
 //	               the unknown-ID 404: TestContribution_*
 //	public         anonymous: TestPublicLoadout_*
 //	admin-catalog  admin writes to gear or makers: TestAdminCatalogWrites_*
@@ -947,6 +947,7 @@ var routeClasses = map[string]string{
 	"GET /api/v1/contribution/list":                         "contribution",
 	"POST /api/v1/contribution/:gear/update":                "contribution",
 	"POST /api/v1/contribution/:gear/submit":                "contribution",
+	"POST /api/v1/contribution/:gear/replace":               "contribution",
 	"GET /api/v1/container/:container/list":                 "owner-gear",
 	"PUT /api/v1/container/insert":                          "no-gear",
 	"DELETE /api/v1/container/:container/delete":            "no-gear",

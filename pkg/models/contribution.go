@@ -21,6 +21,20 @@ type ContributionListItem struct {
 	MergedIntoGearName *string `json:"merged_into_gear_name"`
 }
 
+// ContributionReplaceInput is the request body of POST /contribution/:gear/replace
+// (BR-034 AC-3). GearID is the approved gear that takes the contribution's place.
+type ContributionReplaceInput struct {
+	GearID int64 `json:"gear_id"`
+}
+
+// ContributionReplaceResult is the reply of POST /contribution/:gear/replace:
+// the approved gear the caller's registrations now refer to, and how many
+// registrations were moved. The replaced contribution no longer exists.
+type ContributionReplaceResult struct {
+	ReplacedBy    Gear  `json:"replaced_by"`
+	Registrations int64 `json:"registrations"`
+}
+
 // ContributionUpdateInput is the request body of POST /contribution/:gear/update
 // (BR-034 AC-2, BR-037 AC-4). Every field is optional and an absent or null
 // field keeps the stored value; the body must name at least one. A weight needs
