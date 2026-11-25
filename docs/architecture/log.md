@@ -19,6 +19,11 @@ timestamp: 2026-11-25T00:00:00Z
   - The open fresh-decision cells now cover only another user's contribution, as Loom `26789a61` asks; an admin's own contribution gets BR-033 AC-2's 409.
   - Scope: one API process is the only writer of the SQLite file (deployment `replicas: 1`, `Recreate`, hostPath). Other writers are not supported. With one, this composition degrades to 404, never to a false 409.
   - No schema, retention, client-contract or access change. Loom `26789a61` and `8b62ea71` are not decided, and migration 000013 is not frozen. New tests T-D15 to T-D27 are specified, not run. No requirement text changed.
+- **Amendment 3 (000013 groundwork review; documentation only, not merged, not released):** [ARS-001](/docs/architecture/spec/ars-001-loadout-loop-schema-and-api.md) section 2.3 confirms three choices of the groundwork commit `e6364c2` (Loom result `5c76a446`):
+  - `trg_gear_review_round` refuses an entry into `waiting` from any state other than `private` or `not_approved`. The old wording allowed `approved → waiting` with an unchanged round, against ADR-005 D-1 and D-7.
+  - `trg_registration_gear_visible` refuses only gear that exists and is hidden from the owner. Missing gear stays the foreign key's refusal, which handlers already answer with 404. OC-002 G-3 holds through both.
+  - The down migration refuses while hidden gear or pending makers exist, because rolling back would publish them (OC-002). It is not a recovery path; ADR-006's backup restore is. A refused down leaves version 12 dirty with the version-13 schema; `force 13` recovers it with no loss. The refusal message must not advise approving hidden gear, so the groundwork's message text needs one wording fix.
+  - No requirement, guarantee, endpoint or schema change. Loom `26789a61` and `8b62ea71` remain open.
 
 ## 2026-11-24
 
