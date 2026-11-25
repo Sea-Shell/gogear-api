@@ -1,0 +1,738 @@
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+
+	migrate "github.com/golang-migrate/migrate/v4"
+	sqlite3 "github.com/golang-migrate/migrate/v4/database/sqlite3"
+)
+
+// Migration 000013 (ARS-001 section 2.3, ADR-005 D-1, D-4 step 5, D-5, D-6,
+// D-7; BR-032 to BR-034, BR-037, OC-002). The tests start from the populated
+// version 12 database of migration12_test.go (users 1 and 2; gear 1 to 4;
+// registrations 1 to 6, of which 6 names the missing gear 99; loadouts 1 to 3;
+// a bag; items). Rows added by a test are named in that test.
+//
+// Not tested here, because the specification leaves it open or it needs the
+// handlers: a fresh admin decision on another user's contribution (Loom
+// 26789a61); deleting a maker, category or top category that only hidden gear
+// uses (Loom 8b62ea71), where only the unchanged foreign keys are checked;
+// every API-level rule (state machine, refusal order, races).
+
+// Every column of gear and of manufacture that existed at version 12.
+const (
+	gearV12Columns         = `gearId, gearTopCategoryId, gearCategoryId, gearManufactureId, gearIsContainerLegacy, gearSizeDefinition, gearName, gearWeight, gearHeight, gearLength, gearWidth, gearStatus`
+	manufactureV12Columns  = `manufactureId, manufactureName`
+	gearBaseInsert         = `INSERT INTO gear (gearTopCategoryId, gearCategoryId, gearManufactureId, gearName, gearWeight, gearCatalogState, gearCreatorUserId, gearReviewRound) VALUES (1, 1, 1, ?, ?, ?, ?, ?)`
+	roundMessage           = "gear review round must advance by one exactly when gear enters waiting"
+	notVisibleMessage      = "gear is not visible to the registration owner"
+	downRefusedMessagePart = "cannot roll back 000013"
+)
+
+// Tables that 000013 must not change at all, row for row.
+var tablesUntouchedBy13 = []string{
+	"users", "gear_top_category", "gear_category", "user_gear_registrations",
+	"user_container_registration", "loadouts", "loadout_places", "loadout_items",
+}
+
+func loadoutV12DB(t *testing.T) *sql.DB {
+	t.Helper()
+	db := loadoutV11DBWithBag(t)
+	migrateTo(t, db, 12)
+	return db
+}
+
+func loadoutV13DB(t *testing.T) *sql.DB {
+	t.Helper()
+	db := loadoutV12DB(t)
+	migrateTo(t, db, 13)
+	return db
+}
+
+// snapshot returns every row of the tables that 000013 leaves alone, the
+// version 12 columns of gear and manufacture, and the ID sequences.
+func snapshot(t *testing.T, db *sql.DB) map[string][]string {
+	t.Helper()
+	out := map[string][]string{}
+	for _, tbl := range tablesUntouchedBy13 {
+		out[tbl] = table(t, db, `SELECT * FROM `+tbl+` ORDER BY 1`)
+	}
+	out["gear"] = table(t, db, `SELECT `+gearV12Columns+` FROM gear ORDER BY gearId`)
+	out["manufacture"] = table(t, db, `SELECT `+manufactureV12Columns+` FROM manufacture ORDER BY manufactureId`)
+	out["sqlite_sequence"] = table(t, db, `SELECT name, seq FROM sqlite_sequence ORDER BY name`)
+	return out
+}
+
+func addGear(t *testing.T, db *sql.DB, name, state string, creator any, round int) int64 {
+	t.Helper()
+	id, err := mustExec(t, db, gearBaseInsert, name, 150, state, creator, round).LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func addUser(t *testing.T, db *sql.DB, id int) {
+	t.Helper()
+	mustExec(t, db, `INSERT INTO users (userId, userUsername, userPassword, userEmail) VALUES (?, ?, '', ?)`,
+		id, fmt.Sprintf("u%d", id), fmt.Sprintf("u%d@example.com", id))
+}
+
+func addRegistration(t *testing.T, db *sql.DB, gear int64, user int) int64 {
+	t.Helper()
+	id, err := mustExec(t, db, `INSERT INTO user_gear_registrations (gearId, userId) VALUES (?, ?)`, gear, user).LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// A database that is upgraded with data: every existing gear row is approved,
+// round 0, with no creator; every existing maker is approved; nothing else of
+// version 12 changes (rows, ID sequences, views, the delete trigger, FK state).
+func TestMigration13UpgradeKeepsPopulatedV12AndBackfillsApproved(t *testing.T) {
+	db := loadoutV12DB(t)
+	before := snapshot(t, db)
+	beforeRegs := table(t, db, registrationWeights)
+	beforeItems := table(t, db, itemWeights)
+	beforeTotals := table(t, db, onBackWeightsV12)
+	beforeCapability := table(t, db, `SELECT gearId, isContainer FROM gear_container_capability ORDER BY gearId`)
+	beforeObjects := table(t, db, dependentObjects)
+	beforeFK := table(t, db, `PRAGMA foreign_key_check`) // registration 6 names the missing gear 99
+	if len(beforeFK) == 0 {
+		t.Fatal("the seed should carry its pre-existing orphan registration")
+	}
+	if got := table(t, db, `SELECT seq FROM sqlite_sequence WHERE name = 'gear'`); len(got) != 1 {
+		t.Fatalf("gear has no ID sequence before the migration: %v", got)
+	}
+
+	migrateTo(t, db, 13)
+
+	if v := scalar[int](t, db, `SELECT version FROM schema_migrations`); v != 13 {
+		t.Fatalf("version = %d, want 13", v)
+	}
+	if d := scalar[bool](t, db, `SELECT dirty FROM schema_migrations`); d {
+		t.Fatal("migration left the database dirty")
+	}
+	// Approved backfill: state, round and creator of every gear row and maker that existed.
+	if got := table(t, db, `SELECT gearId, gearCatalogState, gearReviewRound, gearCreatorUserId, gearStateReason, gearStateChangedAt, gearCreatedAt, gearWeightSource FROM gear ORDER BY gearId`); !reflect.DeepEqual(got, []string{
+		"1|approved|0|NULL|NULL|NULL|NULL|NULL", "2|approved|0|NULL|NULL|NULL|NULL|NULL",
+		"3|approved|0|NULL|NULL|NULL|NULL|NULL", "4|approved|0|NULL|NULL|NULL|NULL|NULL"}) {
+		t.Errorf("gear after migration = %v", got)
+	}
+	if got := table(t, db, `SELECT manufactureId, manufactureState, manufactureCreatorUserId FROM manufacture ORDER BY 1`); !reflect.DeepEqual(got, []string{"1|approved|NULL"}) {
+		t.Errorf("manufacture after migration = %v", got)
+	}
+	if n := scalar[int](t, db, `SELECT COUNT(*) FROM gear_contribution_closures`); n != 0 {
+		t.Errorf("closure rows after migration = %d, want 0", n)
+	}
+
+	// Nothing of version 12 changed: every user-owned row, every original gear
+	// and maker column, every ID sequence.
+	if after := snapshot(t, db); !reflect.DeepEqual(after, before) {
+		for k := range before {
+			if !reflect.DeepEqual(after[k], before[k]) {
+				t.Errorf("%s changed:\n got %q\nwant %q", k, after[k], before[k])
+			}
+		}
+	}
+	// Views and the objects that name gear report what they reported.
+	if got := table(t, db, registrationWeights); !reflect.DeepEqual(got, beforeRegs) {
+		t.Errorf("registration weights changed:\n got %q\nwant %q", got, beforeRegs)
+	}
+	if got := table(t, db, itemWeights); !reflect.DeepEqual(got, beforeItems) {
+		t.Errorf("item weights changed:\n got %q\nwant %q", got, beforeItems)
+	}
+	if got := table(t, db, onBackWeightsV12); !reflect.DeepEqual(got, beforeTotals) {
+		t.Errorf("on-back weights changed:\n got %q\nwant %q", got, beforeTotals)
+	}
+	if got := table(t, db, `SELECT gearId, isContainer FROM gear_container_capability ORDER BY gearId`); !reflect.DeepEqual(got, beforeCapability) {
+		t.Errorf("container capability changed:\n got %q\nwant %q", got, beforeCapability)
+	}
+	if got := table(t, db, dependentObjects); !reflect.DeepEqual(got, beforeObjects) {
+		t.Errorf("objects after migration = %v, want %v", got, beforeObjects)
+	}
+	// Existing registrations stay writable, including the one that names the missing gear 99.
+	mustExec(t, db, `UPDATE user_gear_registrations SET closetCount = 3 WHERE userGearRegistrationId IN (1, 6)`)
+	// The delete trigger of 000011 still snapshots (registration 2 backs item 2).
+	mustExec(t, db, `DELETE FROM user_gear_registrations WHERE userGearRegistrationId = 2`)
+	if got := table(t, db, `SELECT detachedReason, detachedGearName, detachedUnitWeight, detachedWeightSource FROM loadout_items WHERE loadoutItemId = 2`); !reflect.DeepEqual(got, []string{"registration_deleted|g2|200|catalog"}) {
+		t.Errorf("snapshot after migration = %v", got)
+	}
+	if got := table(t, db, `PRAGMA integrity_check`); !reflect.DeepEqual(got, []string{"ok"}) {
+		t.Errorf("integrity_check = %v", got)
+	}
+	if got := table(t, db, `PRAGMA foreign_key_check`); !reflect.DeepEqual(got, beforeFK) {
+		t.Errorf("foreign_key_check = %v, want what it was before the migration: %v", got, beforeFK)
+	}
+}
+
+// Loom 8b62ea71 is open, and ARS-001 section 2.3 fixes that 000013 changes no
+// reference from gear to its maker, category or top category and no delete
+// behavior of those tables. The only new references are the two creator
+// columns, both to users with ON DELETE SET NULL.
+func TestMigration13LeavesTaxonomyReferencesAlone(t *testing.T) {
+	db := loadoutV12DB(t)
+	const fkList = `SELECT "table", "from", "to", on_update, on_delete FROM pragma_foreign_key_list(?) ORDER BY "table", "from"`
+	before := map[string][]string{}
+	tbls := []string{"gear", "manufacture", "gear_category", "gear_top_category"}
+	for _, tbl := range tbls {
+		before[tbl] = table(t, db, fkList, tbl)
+	}
+	migrateTo(t, db, 13)
+
+	for _, tbl := range []string{"gear_category", "gear_top_category"} {
+		if got := table(t, db, fkList, tbl); !reflect.DeepEqual(got, before[tbl]) {
+			t.Errorf("%s references changed:\n got %q\nwant %q", tbl, got, before[tbl])
+		}
+	}
+	wantGear := append([]string{"users|gearCreatorUserId|userId|NO ACTION|SET NULL"}, before["gear"]...)
+	if got := table(t, db, fkList, "gear"); !sameSet(got, wantGear) {
+		t.Errorf("gear references = %q, want the old ones plus gearCreatorUserId -> users SET NULL: %q", got, wantGear)
+	}
+	wantManufacture := append([]string{"users|manufactureCreatorUserId|userId|NO ACTION|SET NULL"}, before["manufacture"]...)
+	if got := table(t, db, fkList, "manufacture"); !sameSet(got, wantManufacture) {
+		t.Errorf("manufacture references = %q, want %q", got, wantManufacture)
+	}
+	// No other table was given a reference to the taxonomy tables, and no new
+	// object names them: the closure table references users and gear only.
+	if got := table(t, db, fkList, "gear_contribution_closures"); !sameSet(got, []string{
+		"gear|targetGearId|gearId|NO ACTION|SET NULL", "users|contributorUserId|userId|NO ACTION|CASCADE"}) {
+		t.Errorf("closure references = %q", got)
+	}
+}
+
+func sameSet(a, b []string) bool {
+	x, y := append([]string(nil), a...), append([]string(nil), b...)
+	sortStrings(x)
+	sortStrings(y)
+	return reflect.DeepEqual(x, y)
+}
+
+func sortStrings(s []string) {
+	for i := 1; i < len(s); i++ {
+		for j := i; j > 0 && s[j] < s[j-1]; j-- {
+			s[j], s[j-1] = s[j-1], s[j]
+		}
+	}
+}
+
+// ADR-005 D-1, ARS-001 section 2.3: the CHECK constraints of the gear columns.
+func TestMigration13GearColumnRules(t *testing.T) {
+	db := loadoutV13DB(t)
+	ok := func(state string, creator any, round int) {
+		t.Helper()
+		addGear(t, db, "ok", state, creator, round)
+	}
+	bad := func(want, state string, creator any, round any) {
+		t.Helper()
+		mustFail(t, db, want, gearBaseInsert, "bad", 150, state, creator, round)
+	}
+
+	// The states and their creator and round rules.
+	ok("approved", nil, 0)
+	ok("approved", 1, 0)            // approved by an admin's own add, or an approved contribution before account deletion
+	ok("approved", nil, 3)          // an approved contribution after its creator's account was deleted (D-6)
+	ok("private", 1, 0)             // a private item was never sent
+	ok("waiting", 1, 1)             // a contribution in its first round
+	ok("not_approved", 2, 4)        // declined in a later round
+	bad("CHECK", "private", nil, 0) // a non-approved row needs its creator
+	bad("CHECK", "waiting", nil, 1)
+	bad("CHECK", "not_approved", nil, 1)
+	bad("CHECK", "waiting", 1, 0)      // 'waiting' is round >= 1
+	bad("CHECK", "not_approved", 1, 0) // 'not_approved' is round >= 1
+	bad("CHECK", "private", 1, 1)      // a private item has never been waiting
+	bad("CHECK", "merged", 1, 1)       // merged gear is deleted, never kept with a state (ADR-005 S-C)
+	bad("CHECK", "withdrawn", 1, 1)
+	bad("CHECK", "Approved", nil, 0) // exact spelling
+	bad("CHECK", "approved", nil, -1)
+	bad("CHECK", "approved", nil, 1.5)
+	bad("CHECK", "approved", nil, "'1'") // text that looks like a number
+	mustFail(t, db, "NOT NULL", gearBaseInsert, "bad", 150, nil, nil, 0)
+	mustFail(t, db, "NOT NULL", gearBaseInsert, "bad", 150, "approved", nil, nil)
+	mustFail(t, db, "FOREIGN KEY", gearBaseInsert, "bad", 150, "private", 999, 0) // the creator must exist
+
+	// The creator's weight source.
+	for _, v := range []string{"'maker'", "'weighed'", "NULL"} {
+		mustExec(t, db, `UPDATE gear SET gearWeightSource = `+v+` WHERE gearId = 1`)
+	}
+	for _, v := range []string{"'guess'", "'catalog'", "''", "'Maker'"} {
+		mustFail(t, db, "CHECK", `UPDATE gear SET gearWeightSource = `+v+` WHERE gearId = 1`)
+	}
+
+	// Makers: 'pending' needs its creator.
+	mustExec(t, db, `INSERT INTO manufacture (manufactureName, manufactureState, manufactureCreatorUserId) VALUES ('new maker', 'pending', 1)`)
+	mustExec(t, db, `INSERT INTO manufacture (manufactureName, manufactureState, manufactureCreatorUserId) VALUES ('approved maker', 'approved', 1)`)
+	mustExec(t, db, `INSERT INTO manufacture (manufactureName) VALUES ('plain maker')`)
+	mustFail(t, db, "CHECK", `INSERT INTO manufacture (manufactureName, manufactureState) VALUES ('orphan', 'pending')`)
+	mustFail(t, db, "CHECK", `INSERT INTO manufacture (manufactureName, manufactureState, manufactureCreatorUserId) VALUES ('x', 'waiting', 1)`)
+	mustFail(t, db, "NOT NULL", `INSERT INTO manufacture (manufactureName, manufactureState) VALUES ('x', NULL)`)
+	mustFail(t, db, "FOREIGN KEY", `INSERT INTO manufacture (manufactureName, manufactureState, manufactureCreatorUserId) VALUES ('x', 'pending', 999)`)
+	mustFail(t, db, "CHECK", `UPDATE manufacture SET manufactureState = 'pending' WHERE manufactureName = 'plain maker'`) // no creator recorded
+	mustExec(t, db, `UPDATE manufacture SET manufactureState = 'approved' WHERE manufactureName = 'new maker'`)           // becomes approved with the gear
+}
+
+// ADR-005 D-1 and D-7, ARS-001 trg_gear_review_round.
+func TestMigration13ReviewRoundTrigger(t *testing.T) {
+	db := loadoutV13DB(t)
+	set := func(id int64, state string, round int) error {
+		_, err := db.Exec(`UPDATE gear SET gearCatalogState = ?, gearReviewRound = ? WHERE gearId = ?`, state, round, id)
+		return err
+	}
+	mustSet := func(id int64, state string, round int) {
+		t.Helper()
+		if err := set(id, state, round); err != nil {
+			t.Fatalf("%s round %d: %v", state, round, err)
+		}
+	}
+	refused := func(id int64, state string, round int) {
+		t.Helper()
+		err := set(id, state, round)
+		if err == nil || !strings.Contains(err.Error(), roundMessage) {
+			t.Errorf("-> %s round %d: err = %v, want %q", state, round, err, roundMessage)
+		}
+	}
+	state := func(id int64) string {
+		return scalar[string](t, db, `SELECT gearCatalogState || '|' || gearReviewRound FROM gear WHERE gearId = ?`, id)
+	}
+
+	// A private item that is sent: entering 'waiting' adds exactly one.
+	p := addGear(t, db, "p", "private", 1, 0)
+	refused(p, "waiting", 0) // the round stays
+	refused(p, "waiting", 2) // the round jumps
+	mustSet(p, "waiting", 1)
+
+	// Deciding keeps the round; nothing else may move it.
+	refused(p, "not_approved", 2)
+	refused(p, "not_approved", 0)
+	refused(p, "approved", 0) // moving back
+	refused(p, "waiting", 2)  // waiting again in place is not an entry
+	refused(p, "waiting", 0)
+	mustSet(p, "not_approved", 1)
+
+	// A declined contribution sent again: the next number, never a repeat.
+	refused(p, "waiting", 1)
+	refused(p, "waiting", 3)
+	mustSet(p, "waiting", 2)
+	mustSet(p, "approved", 2)
+	if got := state(p); got != "approved|2" {
+		t.Fatalf("after the full cycle = %s", got)
+	}
+
+	// An approved contribution keeps its round; only another entry into 'waiting' could change it, and approved gear never enters it.
+	refused(p, "approved", 3)
+	refused(p, "approved", 1)
+	refused(p, "approved", 0)
+	refused(p, "waiting", 2) // approved -> waiting is no entry of the specified flow; it must not repeat round 2
+	refused(p, "waiting", 3)
+	if got := state(p); got != "approved|2" {
+		t.Errorf("refused updates changed the row: %s", got)
+	}
+
+	// A new contribution starts in round 1 and is decided in it.
+	w := addGear(t, db, "w", "waiting", 1, 1)
+	mustSet(w, "not_approved", 1)
+	refused(w, "waiting", 1)
+	mustSet(w, "waiting", 2)
+	mustSet(w, "approved", 2)
+
+	// Editing fields in any state, and writing a state or round to its current value, is not an entry.
+	for _, st := range []struct {
+		state string
+		round int
+	}{{"private", 0}, {"waiting", 1}, {"not_approved", 1}, {"approved", 0}, {"approved", 2}} {
+		id := addGear(t, db, "e", st.state, 1, st.round)
+		mustExec(t, db, `UPDATE gear SET gearName = 'edited', gearWeight = 99, gearStateReason = 'r', gearStateChangedAt = '2026-11-25T10:00:00Z' WHERE gearId = ?`, id)
+		mustExec(t, db, `UPDATE gear SET gearCatalogState = gearCatalogState, gearReviewRound = gearReviewRound WHERE gearId = ?`, id)
+		if got := state(id); got != fmt.Sprintf("%s|%d", st.state, st.round) {
+			t.Errorf("%s: row after edits = %s", st.state, got)
+		}
+	}
+
+	// An update of a catalog row that names neither column is not guarded (admin catalog edits, ADR-005 D-1).
+	mustExec(t, db, `UPDATE gear SET gearName = 'renamed' WHERE gearId = 1`)
+
+	// The two rounds of two rows are independent.
+	a := addGear(t, db, "a", "private", 2, 0)
+	mustSet(a, "waiting", 1)
+	if got := state(w); got != "approved|2" {
+		t.Errorf("another row's round moved: %s", got)
+	}
+}
+
+// ADR-005 D-4 step 5, ARS-001 section 2.3: the closure table.
+func TestMigration13ClosureRules(t *testing.T) {
+	db := loadoutV13DB(t)
+	insert := func(id int, user int, outcome string, name, target, targetName any) error {
+		_, err := db.Exec(`INSERT INTO gear_contribution_closures (sourceGearId, contributorUserId, outcome, contributedGearName, targetGearId, targetGearName, closedAt)
+			VALUES (?, ?, ?, ?, ?, ?, '2026-11-25T10:00:00Z')`, id, user, outcome, name, target, targetName)
+		return err
+	}
+	good := func(id int, user int, outcome string, name, target, targetName any) {
+		t.Helper()
+		if err := insert(id, user, outcome, name, target, targetName); err != nil {
+			t.Fatalf("closure %d (%s): %v", id, outcome, err)
+		}
+	}
+	refused := func(id int, user int, outcome string, name, target, targetName any) {
+		t.Helper()
+		if err := insert(id, user, outcome, name, target, targetName); err == nil || !strings.Contains(err.Error(), "CHECK") {
+			t.Errorf("closure %d (%s, %v, %v, %v): err = %v, want a CHECK failure", id, outcome, name, target, targetName, err)
+		}
+	}
+
+	good(500, 1, "merged", "Nano Puff", 2, "g2") // the source row is gone: no foreign key on sourceGearId
+	good(501, 1, "withdrawn", nil, nil, nil)     // a replace keeps no names
+	good(502, 2, "merged", "Other", nil, "g2")   // the target was deleted later: SET NULL keeps the name
+	refused(503, 1, "merged", nil, 2, "g2")      // a merge keeps the contributed name
+	refused(503, 1, "merged", "x", 2, nil)       // and the target's name
+	refused(503, 1, "withdrawn", "x", nil, nil)  // a withdrawal has no names
+	refused(503, 1, "withdrawn", nil, 2, nil)    // and no target
+	refused(503, 1, "withdrawn", nil, nil, "g2")
+	refused(503, 1, "rejected", "x", 2, "g2") // two outcomes only
+	mustFail(t, db, "UNIQUE", `INSERT INTO gear_contribution_closures (sourceGearId, contributorUserId, outcome, contributedGearName, targetGearId, targetGearName, closedAt)
+		VALUES (500, 2, 'withdrawn', NULL, NULL, NULL, 'x')`) // one closure per deleted gear ID
+	mustFail(t, db, "NOT NULL", `INSERT INTO gear_contribution_closures (sourceGearId, contributorUserId, outcome, closedAt) VALUES (504, NULL, 'withdrawn', 'x')`)
+	mustFail(t, db, "NOT NULL", `INSERT INTO gear_contribution_closures (sourceGearId, contributorUserId, outcome) VALUES (504, 1, 'withdrawn')`)
+	mustFail(t, db, "FOREIGN KEY", `INSERT INTO gear_contribution_closures (sourceGearId, contributorUserId, outcome, closedAt) VALUES (504, 999, 'withdrawn', 'x')`)
+	mustFail(t, db, "FOREIGN KEY", `INSERT INTO gear_contribution_closures (sourceGearId, contributorUserId, outcome, contributedGearName, targetGearId, targetGearName, closedAt)
+		VALUES (504, 1, 'merged', 'x', 999, 'y', 'z')`) // a live target must exist
+
+	// A closure never blocks deleting its target; the stored name survives (BR-034 AC-1).
+	good(505, 1, "merged", "Pad", 3, "g3")
+	mustExec(t, db, `DELETE FROM user_gear_registrations WHERE gearId = 3`)
+	mustExec(t, db, `DELETE FROM gear WHERE gearId = 3`)
+	if got := table(t, db, `SELECT sourceGearId, outcome, contributedGearName, targetGearId, targetGearName FROM gear_contribution_closures WHERE sourceGearId = 505`); !reflect.DeepEqual(got, []string{"505|merged|Pad|NULL|g3"}) {
+		t.Errorf("closure after its target was deleted = %v", got)
+	}
+
+	// The closures of a deleted user cascade, as the backstop of D-6, and only theirs.
+	mustExec(t, db, `DELETE FROM user_gear_registrations WHERE userId = 2`)
+	mustExec(t, db, `DELETE FROM loadouts WHERE userId = 2`)
+	mustExec(t, db, `DELETE FROM users WHERE userId = 2`)
+	if got := table(t, db, `SELECT sourceGearId FROM gear_contribution_closures ORDER BY 1`); !reflect.DeepEqual(got, []string{"500", "501", "505"}) {
+		t.Errorf("closures after deleting user 2 = %v", got)
+	}
+}
+
+// ADR-005 D-4 step 5, revisit trigger: gear IDs are never reused, so a closure
+// keyed by a deleted ID cannot meet a live row. 000013 adds columns only, so the
+// sequence of gear is carried through the upgrade and the downgrade.
+func TestMigration13GearIDsAreNeverReused(t *testing.T) {
+	db := loadoutV12DB(t)
+	seqBefore := scalar[int](t, db, `SELECT seq FROM sqlite_sequence WHERE name = 'gear'`)
+	maxBefore := scalar[int](t, db, `SELECT MAX(gearId) FROM gear`)
+	if seqBefore < maxBefore {
+		t.Fatalf("seed sequence %d below max ID %d", seqBefore, maxBefore)
+	}
+	// IDs issued and deleted before the migration stay burnt.
+	mustExec(t, db, `INSERT INTO gear (gearTopCategoryId, gearCategoryId, gearManufactureId, gearName) VALUES (1, 1, 1, 'burnt')`)
+	burnt := scalar[int](t, db, `SELECT MAX(gearId) FROM gear`)
+	mustExec(t, db, `DELETE FROM gear WHERE gearId = ?`, burnt)
+
+	migrateTo(t, db, 13)
+	if got := scalar[int](t, db, `SELECT seq FROM sqlite_sequence WHERE name = 'gear'`); got != burnt {
+		t.Fatalf("gear sequence after the migration = %d, want %d", got, burnt)
+	}
+	next := addGear(t, db, "n1", "private", 1, 0)
+	if int(next) <= burnt {
+		t.Fatalf("new gear ID %d is not above the deleted ID %d", next, burnt)
+	}
+	// insert, delete, insert: with a closure written for the deleted ID.
+	mustExec(t, db, `DELETE FROM gear WHERE gearId = ?`, next)
+	mustExec(t, db, `INSERT INTO gear_contribution_closures (sourceGearId, contributorUserId, outcome, closedAt) VALUES (?, 1, 'withdrawn', 'x')`, next)
+	again := addGear(t, db, "n2", "private", 1, 0)
+	if again <= next {
+		t.Errorf("gear ID %d reuses or precedes the deleted ID %d", again, next)
+	}
+	if n := scalar[int](t, db, `SELECT COUNT(*) FROM gear WHERE gearId IN (SELECT sourceGearId FROM gear_contribution_closures)`); n != 0 {
+		t.Errorf("%d live gear rows share an ID with a closure", n)
+	}
+
+	// Down and up again carry the sequence too.
+	mustExec(t, db, `DELETE FROM gear WHERE gearId = ?`, again)
+	mustExec(t, db, `DELETE FROM gear_contribution_closures`)
+	stepMigrate(t, db, migrationsPath(t), func(m *migrate.Migrate) error { return m.Steps(-1) })
+	migrateTo(t, db, 13)
+	if got := addGear(t, db, "n3", "private", 1, 0); got <= again {
+		t.Errorf("after down and up the new ID %d is not above %d", got, again)
+	}
+}
+
+// OC-002 G-3, ADR-005 D-5: a registration names only gear that is approved or
+// that its owner created, whatever the writer.
+func TestMigration13RegistrationVisibilityGuard(t *testing.T) {
+	db := loadoutV13DB(t)
+	addUser(t, db, 3)
+	mustExec(t, db, `UPDATE users SET userIsAdmin = 1 WHERE userId = 3`)
+
+	private := addGear(t, db, "private", "private", 1, 0)
+	waiting := addGear(t, db, "waiting", "waiting", 1, 1)
+	declined := addGear(t, db, "declined", "not_approved", 1, 1)
+	hidden := []int64{private, waiting, declined}
+	regs := scalar[int](t, db, `SELECT COUNT(*) FROM user_gear_registrations`)
+
+	// The creator registers their own gear in every state.
+	mine := map[int64]int64{}
+	for _, g := range hidden {
+		mine[g] = addRegistration(t, db, g, 1)
+	}
+	// Approved gear is for everyone, including a gear row whose creator is gone.
+	addRegistration(t, db, 1, 2)
+	orphaned := addGear(t, db, "approved contribution", "approved", nil, 2)
+	addRegistration(t, db, orphaned, 2)
+	regs += len(hidden) + 2
+
+	// Other users, an admin among them, are refused as for gear that does not exist.
+	for _, user := range []int{2, 3} {
+		for _, g := range hidden {
+			mustFail(t, db, notVisibleMessage, `INSERT INTO user_gear_registrations (gearId, userId) VALUES (?, ?)`, g, user)
+		}
+	}
+	mustFail(t, db, "FOREIGN KEY", `INSERT INTO user_gear_registrations (gearId, userId) VALUES (777, 2)`) // gear that does not exist stays the foreign key's refusal, which the handlers map to 404
+	// A write that moves a registration to gear, or to an owner, that cannot see it.
+	reg2 := addRegistration(t, db, 1, 2)
+	regs++
+	for _, g := range hidden {
+		mustFail(t, db, notVisibleMessage, `UPDATE user_gear_registrations SET gearId = ? WHERE userGearRegistrationId = ?`, g, reg2)
+	}
+	mustFail(t, db, "", `UPDATE user_gear_registrations SET userId = 2 WHERE userGearRegistrationId = ?`, mine[private])
+	mustFail(t, db, notVisibleMessage, `UPDATE user_gear_registrations SET gearId = ?, userId = 2 WHERE userGearRegistrationId = ?`, private, reg2)
+	if n := scalar[int](t, db, `SELECT COUNT(*) FROM user_gear_registrations`); n != regs {
+		t.Fatalf("refused writes changed the registrations: %d, want %d", n, regs)
+	}
+	if got := scalar[int](t, db, `SELECT gearId FROM user_gear_registrations WHERE userGearRegistrationId = ?`, reg2); got != 1 {
+		t.Errorf("registration %d now names gear %d", reg2, got)
+	}
+
+	// A merge or a replace only repoints (ADR-005 D-4 step 2): the owner's other values stay.
+	mustExec(t, db, `UPDATE user_gear_registrations SET measuredWeight = 298, measuredWeightSource = 'weighed', closetCount = 3, maxContainerWeight = 900 WHERE gearId = ?`, waiting)
+	mustExec(t, db, `UPDATE user_gear_registrations SET gearId = 1 WHERE gearId = ?`, waiting)
+	if got := table(t, db, `SELECT gearId, userId, measuredWeight, measuredWeightSource, closetCount, maxContainerWeight FROM user_gear_registrations WHERE userGearRegistrationId = ?`, mine[waiting]); !reflect.DeepEqual(got, []string{"1|1|298|weighed|3|900"}) {
+		t.Errorf("merged registration = %v", got)
+	}
+	// Repointing to another user's non-approved gear is refused even for an UPDATE that touches nothing else.
+	theirs := addGear(t, db, "theirs", "private", 2, 0)
+	mustFail(t, db, notVisibleMessage, `UPDATE user_gear_registrations SET gearId = ? WHERE userGearRegistrationId = ?`, theirs, mine[waiting])
+
+	// Visibility follows the state of the gear: after approval everyone can register it.
+	mustExec(t, db, `UPDATE gear SET gearCatalogState = 'waiting', gearReviewRound = 1 WHERE gearId = ?`, private)
+	mustFail(t, db, notVisibleMessage, `INSERT INTO user_gear_registrations (gearId, userId) VALUES (?, 2)`, private)
+	mustExec(t, db, `UPDATE gear SET gearCatalogState = 'approved' WHERE gearId = ?`, private)
+	addRegistration(t, db, private, 2)
+	// Deleting the creator's account (registrations first, as the handler does) keeps approved gear registrable.
+	mustExec(t, db, `DELETE FROM user_gear_registrations WHERE userId = 1`)
+	mustExec(t, db, `DELETE FROM gear WHERE gearCreatorUserId = 1 AND gearCatalogState <> 'approved'`)
+	mustExec(t, db, `DELETE FROM loadouts WHERE userId = 1`)
+	mustExec(t, db, `DELETE FROM users WHERE userId = 1`)
+	if got := table(t, db, `SELECT gearCatalogState, gearReviewRound, gearCreatorUserId FROM gear WHERE gearId = ?`, private); !reflect.DeepEqual(got, []string{"approved|1|NULL"}) {
+		t.Errorf("approved contribution after its creator's deletion = %v", got)
+	}
+	addRegistration(t, db, private, 3)
+
+	// Pre-existing registrations are not re-checked, only registrations that are written.
+	// (Registration 6 of the seed names the missing gear 99; unrelated writes to it still pass.)
+	mustExec(t, db, `UPDATE user_gear_registrations SET closetCount = 2 WHERE userGearRegistrationId = 6`)
+}
+
+// ADR-005 D-6: a missed delete of a user's hidden gear fails the account
+// deletion instead of publishing the gear or the maker.
+func TestMigration13DeletingAUserWithHiddenGearIsRefused(t *testing.T) {
+	db := loadoutV13DB(t)
+	hiddenGear := addGear(t, db, "hidden", "private", 2, 0)
+	mustExec(t, db, `INSERT INTO manufacture (manufactureName, manufactureState, manufactureCreatorUserId) VALUES ('pending maker', 'pending', 2)`)
+	approved := addGear(t, db, "contributed", "approved", 2, 1)
+	mustExec(t, db, `INSERT INTO manufacture (manufactureName, manufactureState, manufactureCreatorUserId) VALUES ('approved maker', 'approved', 2)`)
+	mustExec(t, db, `DELETE FROM user_gear_registrations WHERE userId = 2`)
+	mustExec(t, db, `DELETE FROM loadouts WHERE userId = 2`)
+	before := snapshot(t, db)
+
+	mustFail(t, db, "CHECK", `DELETE FROM users WHERE userId = 2`)
+	if n := scalar[int](t, db, `SELECT COUNT(*) FROM users WHERE userId = 2`); n != 1 {
+		t.Fatal("the refused account deletion removed the user")
+	}
+	if got := scalar[string](t, db, `SELECT gearCatalogState FROM gear WHERE gearId = ?`, hiddenGear); got != "private" {
+		t.Errorf("hidden gear after the refused deletion = %s", got)
+	}
+
+	// With the hidden gear gone the maker still blocks: a pending maker without a creator is impossible too.
+	mustExec(t, db, `DELETE FROM gear WHERE gearId = ?`, hiddenGear)
+	mustFail(t, db, "CHECK", `DELETE FROM users WHERE userId = 2`)
+	mustExec(t, db, `DELETE FROM manufacture WHERE manufactureState = 'pending'`)
+	mustExec(t, db, `DELETE FROM users WHERE userId = 2`)
+
+	// What stays is approved and loses only its creator; its round stays (D-6).
+	if got := table(t, db, `SELECT gearId, gearCatalogState, gearReviewRound, gearCreatorUserId FROM gear WHERE gearId = ?`, approved); !reflect.DeepEqual(got, []string{fmt.Sprintf("%d|approved|1|NULL", approved)}) {
+		t.Errorf("approved contribution = %v", got)
+	}
+	if got := table(t, db, `SELECT manufactureState, manufactureCreatorUserId FROM manufacture WHERE manufactureName = 'approved maker'`); !reflect.DeepEqual(got, []string{"approved|NULL"}) {
+		t.Errorf("approved maker = %v", got)
+	}
+	after := snapshot(t, db)
+	for _, k := range []string{"gear_top_category", "gear_category", "user_gear_registrations", "loadout_items"} {
+		if !reflect.DeepEqual(after[k], before[k]) {
+			t.Errorf("%s changed by the user deletion", k)
+		}
+	}
+}
+
+// A registration of hidden gear keeps working through the views and the
+// delete trigger of earlier migrations: they name gear columns that did not move.
+func TestMigration13HiddenGearInViewsAndDeleteTrigger(t *testing.T) {
+	db := loadoutV13DB(t)
+	g := addGear(t, db, "trail mix", "private", 1, 0) // 150 g
+	reg := addRegistration(t, db, g, 1)
+	mustExec(t, db, `INSERT INTO loadout_items (loadoutId, registrationId, quantity) VALUES (1, ?, 2)`, reg)
+	item := scalar[int](t, db, `SELECT MAX(loadoutItemId) FROM loadout_items`)
+
+	if got := table(t, db, `SELECT catalogWeight, unitWeight, weightSource FROM registration_effective_weight WHERE registrationId = ?`, reg); !reflect.DeepEqual(got, []string{"150|150|catalog"}) {
+		t.Errorf("effective weight = %v", got)
+	}
+	if got := table(t, db, `SELECT isContainer FROM gear_container_capability WHERE gearId = ?`, g); !reflect.DeepEqual(got, []string{"0"}) {
+		t.Errorf("capability = %v", got)
+	}
+	mustExec(t, db, `UPDATE gear SET gearCatalogState = 'waiting', gearReviewRound = 1 WHERE gearId = ?`, g)
+	mustExec(t, db, `UPDATE user_gear_registrations SET measuredWeight = 300, measuredWeightSource = 'weighed' WHERE userGearRegistrationId = ?`, reg)
+	mustExec(t, db, `DELETE FROM user_gear_registrations WHERE userGearRegistrationId = ?`, reg)
+	if got := table(t, db, `SELECT detachedReason, detachedGearId, detachedGearName, detachedUnitWeight, detachedWeightSource FROM loadout_items WHERE loadoutItemId = ?`, item); !reflect.DeepEqual(got, []string{fmt.Sprintf("registration_deleted|%d|trail mix|300|weighed", g)}) {
+		t.Errorf("snapshot of a registration of hidden gear = %v", got)
+	}
+	// An item that detached from hidden gear still names it, so the gear delete is refused as for any detached item (000011).
+	mustFail(t, db, "FOREIGN KEY", `DELETE FROM gear WHERE gearId = ?`, g)
+}
+
+// 000013 down: the columns, closures and guards go; the data of version 12
+// stays; 000013 applies again with defaults.
+func TestMigration13DownRestoresVersion12Shape(t *testing.T) {
+	db := loadoutV12DB(t)
+	before := snapshot(t, db)
+	beforeTables := schemaNames(t, db, "table")
+	beforeTriggers := schemaNames(t, db, "trigger")
+	beforeViews := schemaNames(t, db, "view")
+	beforeIndexes := schemaNames(t, db, "index")
+	beforeFK := table(t, db, `PRAGMA foreign_key_check`)
+
+	migrateTo(t, db, 13)
+	// Approved data that only version 13 knows: a contribution and a closure.
+	mustExec(t, db, `UPDATE gear SET gearCreatorUserId = 1, gearWeightSource = 'maker', gearCreatedAt = 'x' WHERE gearId = 1`)
+	addGear(t, db, "approved contribution", "approved", 1, 2)
+	mustExec(t, db, `INSERT INTO gear_contribution_closures (sourceGearId, contributorUserId, outcome, closedAt) VALUES (50, 1, 'withdrawn', 'x')`)
+	mustExec(t, db, `INSERT INTO manufacture (manufactureName, manufactureCreatorUserId) VALUES ('m2', 1)`)
+
+	stepMigrate(t, db, migrationsPath(t), func(m *migrate.Migrate) error { return m.Steps(-1) })
+
+	if v := scalar[int](t, db, `SELECT version FROM schema_migrations`); v != 12 {
+		t.Fatalf("version after down = %d, want 12", v)
+	}
+	if d := scalar[bool](t, db, `SELECT dirty FROM schema_migrations`); d {
+		t.Fatal("down left the database dirty")
+	}
+	for tbl, cols := range map[string][]string{
+		"gear":        {"gearCreatorUserId", "gearCatalogState", "gearReviewRound", "gearStateReason", "gearStateChangedAt", "gearCreatedAt", "gearWeightSource"},
+		"manufacture": {"manufactureCreatorUserId", "manufactureState"},
+	} {
+		for _, c := range cols {
+			if n := scalar[int](t, db, `SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, tbl, c); n != 0 {
+				t.Errorf("%s.%s still exists after down", tbl, c)
+			}
+		}
+	}
+	for kind, want := range map[string]map[string]bool{"table": beforeTables, "trigger": beforeTriggers, "view": beforeViews, "index": beforeIndexes} {
+		if got := schemaNames(t, db, kind); !reflect.DeepEqual(got, want) {
+			t.Errorf("%ss after down = %v, want those of version 12: %v", kind, got, want)
+		}
+	}
+	// Gear and makers added at version 13 stay as ordinary rows and their IDs stay burnt; the rest is what version 12 had.
+	after := snapshot(t, db)
+	if got := after["gear"]; len(got) != 5 || !reflect.DeepEqual(got[:4], before["gear"]) {
+		t.Errorf("gear after down = %q, want the four of version 12 and the added one", got)
+	}
+	if n := len(after["manufacture"]); n != len(before["manufacture"])+1 {
+		t.Errorf("manufacture rows after down = %d", n)
+	}
+	if got := scalar[int](t, db, `SELECT seq FROM sqlite_sequence WHERE name = 'gear'`); got != 5 {
+		t.Errorf("gear sequence after down = %d, want 5", got)
+	}
+	for _, k := range []string{"gear", "manufacture", "sqlite_sequence"} {
+		after[k], before[k] = nil, nil
+	}
+	if !reflect.DeepEqual(after, before) {
+		for k := range before {
+			if !reflect.DeepEqual(after[k], before[k]) {
+				t.Errorf("%s after down:\n got %q\nwant %q", k, after[k], before[k])
+			}
+		}
+	}
+	if got := table(t, db, registrationWeights); len(got) != 6 {
+		t.Errorf("registration weights after down = %v", got)
+	}
+	if got := table(t, db, `PRAGMA integrity_check`); !reflect.DeepEqual(got, []string{"ok"}) {
+		t.Errorf("integrity_check = %v", got)
+	}
+	if got := table(t, db, `PRAGMA foreign_key_check`); !reflect.DeepEqual(got, beforeFK) {
+		t.Errorf("foreign_key_check = %v, want %v", got, beforeFK)
+	}
+
+	// And up again: defaults, no trace of the earlier values.
+	migrateTo(t, db, 13)
+	if got := table(t, db, `SELECT gearId, gearCatalogState, gearReviewRound, gearCreatorUserId, gearWeightSource FROM gear WHERE gearId = 1`); !reflect.DeepEqual(got, []string{"1|approved|0|NULL|NULL"}) {
+		t.Errorf("gear after up again = %v", got)
+	}
+	if n := scalar[int](t, db, `SELECT COUNT(*) FROM gear_contribution_closures`); n != 0 {
+		t.Errorf("closures after up again = %d", n)
+	}
+}
+
+// Rolling back must not publish what the columns hid: while gear is private,
+// waiting or declined, or a maker is pending, the down migration refuses and
+// changes nothing.
+func TestMigration13DownRefusesWhileHiddenDataExists(t *testing.T) {
+	for name, seed := range map[string]func(*testing.T, *sql.DB){
+		"private gear":  func(t *testing.T, db *sql.DB) { addGear(t, db, "x", "private", 1, 0) },
+		"waiting gear":  func(t *testing.T, db *sql.DB) { addGear(t, db, "x", "waiting", 1, 1) },
+		"declined gear": func(t *testing.T, db *sql.DB) { addGear(t, db, "x", "not_approved", 1, 1) },
+		"pending maker": func(t *testing.T, db *sql.DB) {
+			mustExec(t, db, `INSERT INTO manufacture (manufactureName, manufactureState, manufactureCreatorUserId) VALUES ('m', 'pending', 1)`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := loadoutV13DB(t)
+			seed(t, db)
+			before := table(t, db, `SELECT * FROM gear ORDER BY gearId`)
+			beforeM := table(t, db, `SELECT * FROM manufacture ORDER BY manufactureId`)
+			schemaBefore := table(t, db, `SELECT type, name, sql FROM sqlite_master ORDER BY type, name`)
+
+			err := stepDown(t, db)
+			if err == nil || !strings.Contains(err.Error(), downRefusedMessagePart) {
+				t.Fatalf("down error = %v, want it to mention %q", err, downRefusedMessagePart)
+			}
+			if got := table(t, db, `SELECT * FROM gear ORDER BY gearId`); !reflect.DeepEqual(got, before) {
+				t.Errorf("gear changed by the refused down:\n got %q\nwant %q", got, before)
+			}
+			if got := table(t, db, `SELECT * FROM manufacture ORDER BY manufactureId`); !reflect.DeepEqual(got, beforeM) {
+				t.Errorf("manufacture changed by the refused down")
+			}
+			if got := table(t, db, `SELECT type, name, sql FROM sqlite_master ORDER BY type, name`); !reflect.DeepEqual(got, schemaBefore) {
+				t.Errorf("the schema changed by the refused down (the temporary guard may have leaked)")
+			}
+		})
+	}
+}
+
+// stepDown runs the next down migration and returns its error.
+func stepDown(t *testing.T, db *sql.DB) error {
+	t.Helper()
+	driver, err := sqlite3.WithInstance(db, &sqlite3.Config{})
+	if err != nil {
+		t.Fatalf("driver init: %v", err)
+	}
+	m, err := migrate.NewWithDatabaseInstance("file://"+migrationsPath(t), "sqlite3", driver)
+	if err != nil {
+		t.Fatalf("migrate instance: %v", err)
+	}
+	return m.Steps(-1)
+}

@@ -1,0 +1,41 @@
+-- Reverses 000013. Lossy: creators, review rounds, decline reasons, weight
+-- sources and every closure row are discarded. Not on the release path; the
+-- supported rollback is the pre-migration backup (ADR-006).
+--
+-- Refuses while any gear is not approved or any maker is pending. Dropping the
+-- state columns would turn that gear into ordinary catalog gear for every
+-- user, which publishes private items and unapproved contributions (OC-002).
+-- The refusal raises through a throw-away trigger so that the message says
+-- what to do. The schema and data are left exactly as they were; as after any
+-- failed step, golang-migrate leaves its version marked dirty, and the
+-- operator clears that with `force 13` once the data is dealt with.
+CREATE TEMP TABLE m13_down_guard (x INTEGER);
+CREATE TEMP TRIGGER m13_down_guard_refuse BEFORE INSERT ON m13_down_guard
+BEGIN
+    SELECT RAISE(ABORT, 'cannot roll back 000013: gear or makers that are not approved still exist; delete or approve them, or restore the pre-migration backup');
+END;
+INSERT INTO m13_down_guard
+SELECT 1 WHERE EXISTS (SELECT 1 FROM gear WHERE gearCatalogState <> 'approved')
+            OR EXISTS (SELECT 1 FROM manufacture WHERE manufactureState <> 'approved');
+DROP TRIGGER m13_down_guard_refuse;
+DROP TABLE m13_down_guard;
+
+-- DROP COLUMN refuses a column that an index, trigger or table still names,
+-- and a column that another column's CHECK reads must go after that column.
+DROP TRIGGER trg_gear_review_round;
+DROP TRIGGER trg_registration_gear_visible_update;
+DROP TRIGGER trg_registration_gear_visible_insert;
+DROP TABLE gear_contribution_closures;
+DROP INDEX idx_gear_creator;
+DROP INDEX idx_gear_catalog_state;
+
+ALTER TABLE manufacture DROP COLUMN manufactureState;
+ALTER TABLE manufacture DROP COLUMN manufactureCreatorUserId;
+
+ALTER TABLE gear DROP COLUMN gearWeightSource;
+ALTER TABLE gear DROP COLUMN gearCreatedAt;
+ALTER TABLE gear DROP COLUMN gearStateChangedAt;
+ALTER TABLE gear DROP COLUMN gearStateReason;
+ALTER TABLE gear DROP COLUMN gearReviewRound;
+ALTER TABLE gear DROP COLUMN gearCatalogState;
+ALTER TABLE gear DROP COLUMN gearCreatorUserId;
