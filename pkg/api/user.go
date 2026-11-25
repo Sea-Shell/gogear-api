@@ -745,12 +745,30 @@ func DeleteUser(c *gin.Context) {
 	// Dependent rows are removed explicitly, children before parents: with
 	// foreign keys enforced, the registrations and loadouts of the user would
 	// otherwise block the final delete.
+	//
+	// The last three steps are the user's unapproved catalog data (BR-009 AC-8,
+	// ADR-005 D-6): contribution closures, gear in any state but approved, then
+	// the pending makers that no gear uses any more. Approved gear is catalog
+	// data and stays: its creator is cleared by ON DELETE SET NULL when the user
+	// row goes, and its review round is kept. A hidden row this list misses is
+	// not published: the CHECKs of migration 000013 refuse a hidden row without
+	// a creator, so the final delete fails and the transaction rolls back.
+	//
+	// Not here yet (ADR-005 D-7, ARS-001 section 4, "In-flight erasure
+	// evidence"): the capture of what these deletes erase, for review decisions
+	// that are in flight. It must run after BEGIN and before the first write of
+	// this transaction, so it is a separate piece of milestone D, not a missing
+	// step of this list.
 	const ownedRegistrations = `SELECT userGearRegistrationId FROM user_gear_registrations WHERE userId = ?`
 	steps := []struct{ name, query string }{
 		{"container links", `DELETE FROM user_container_registration WHERE userContainerId IN (` + ownedRegistrations + `) OR userGearRegistrationId IN (` + ownedRegistrations + `)`},
 		{"loadout items", `DELETE FROM loadout_items WHERE loadoutId IN (SELECT loadoutId FROM loadouts WHERE userId = ?)`},
 		{"loadouts", `DELETE FROM loadouts WHERE userId = ?`},
 		{"gear registrations", `DELETE FROM user_gear_registrations WHERE userId = ?`},
+		{"contribution closures", `DELETE FROM gear_contribution_closures WHERE contributorUserId = ?`},
+		{"unapproved gear", `DELETE FROM gear WHERE gearCreatorUserId = ? AND gearCatalogState <> 'approved'`},
+		{"unused pending makers", `DELETE FROM manufacture WHERE manufactureCreatorUserId = ? AND manufactureState = 'pending'
+			AND NOT EXISTS (SELECT 1 FROM gear g WHERE g.gearManufactureId = manufacture.manufactureId)`},
 	}
 	for _, step := range steps {
 		args := []any{targetID}
