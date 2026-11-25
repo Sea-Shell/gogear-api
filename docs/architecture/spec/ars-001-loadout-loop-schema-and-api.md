@@ -3,12 +3,12 @@ type: Architecture Specification
 title: ARS-001 Loadout loop schema, migrations and API contract
 description: Exact database changes (migrations 000011 to 000014 and the cutover), the weight views, response shapes and every new or changed endpoint for the loadout planning and packing work (BR-023 to BR-037, OC-002), grouped by milestone A to E.
 tags: [architecture, api, schema, migration, sqlite, loadouts, catalog, loadout-planning]
-timestamp: 2026-11-24T00:00:00Z
+timestamp: 2026-11-25T00:00:00Z
 ---
 
 # ARS-001 — Loadout loop schema, migrations and API contract
 
-**Status:** Accepted (architect, 2026-11-22). **Milestone A implemented** (2026-11-22, branch `loadout-loop-support` at `2d236d2`): migration 000011 and every milestone A endpoint and response field of section 4, including the legacy `gear_id` insert path; Swagger regenerated. **Milestone B implemented in code** (2026-11-24, written against `main` at `c1cf137`): migration 000012 and every milestone B endpoint and response field of section 4; Swagger regenerated; `total_weight` is the exact on-your-back total (section 2.6). This status line states what the code does; no release, deployment or acceptance is claimed here. Milestone B and migration 000012 ship only together, in a single merge (ARD-001 merge rule). **Not implemented:** milestones C to E (migrations 000013 and 000014 and their endpoints) and the cutover (section 2.5), so BR-023 AC-1 and AC-7 are still pending. Realizes [ADR-003](/docs/architecture/decisions/adr-003-loadout-places-registration-items-and-computed-weight.md), [ADR-004](/docs/architecture/decisions/adr-004-expand-contract-release-of-the-loadout-item-contract.md) and [ADR-005](/docs/architecture/decisions/adr-005-gear-catalog-states-contributions-and-private-items.md) within [ARD-001](/docs/architecture/design/ard-001-loadout-planning-and-packing.md). **Amended 2026-11-22:** reconciled with [BR-037](/docs/requirements/requirements/br-037-private-items.md) (private items), the amended OC-002, BR-033 AC-8 and AC-9, and the updated frontend design (F8 to F10, N9, N11, N12): no replace for private items, contribution list without private items, own-code conflict response names the other registration. No open markers remain. **Amended after the critic review (Loom qa `279ad7b0`):** 000011 keeps the `loadout_items` ID sequence (F2), `detachedGearId` has no `ON DELETE` action (F3), legacy items have no snapshot and read their gear live (F4), the closet default parent is skipped when it lost capability (F5), new trigger `trg_registration_owner_fixed`, down-migration drop order, and the public-items filter in milestone A. Each migration merges to `main` together with the code that depends on it (ARD-001 merge rule).
+**Status:** Accepted (architect, 2026-11-22). **Milestone A implemented** (2026-11-22, branch `loadout-loop-support` at `2d236d2`): migration 000011 and every milestone A endpoint and response field of section 4, including the legacy `gear_id` insert path; Swagger regenerated. **Milestone B implemented in code** (2026-11-24, written against `main` at `c1cf137`): migration 000012 and every milestone B endpoint and response field of section 4; Swagger regenerated; `total_weight` is the exact on-your-back total (section 2.6). This status line states what the code does; no release, deployment or acceptance is claimed here. Milestone B and migration 000012 ship only together, in a single merge (ARD-001 merge rule). **Not implemented:** milestones C to E (migrations 000013 and 000014 and their endpoints) and the cutover (section 2.5), so BR-023 AC-1 and AC-7 are still pending. Realizes [ADR-003](/docs/architecture/decisions/adr-003-loadout-places-registration-items-and-computed-weight.md), [ADR-004](/docs/architecture/decisions/adr-004-expand-contract-release-of-the-loadout-item-contract.md) and [ADR-005](/docs/architecture/decisions/adr-005-gear-catalog-states-contributions-and-private-items.md) within [ARD-001](/docs/architecture/design/ard-001-loadout-planning-and-packing.md). **Amended 2026-11-22:** reconciled with [BR-037](/docs/requirements/requirements/br-037-private-items.md) (private items), the amended OC-002, BR-033 AC-8 and AC-9, and the updated frontend design (F8 to F10, N9, N11, N12): no replace for private items, contribution list without private items, own-code conflict response names the other registration. No open markers remain. **Amended after the critic review (Loom qa `279ad7b0`):** 000011 keeps the `loadout_items` ID sequence (F2), `detachedGearId` has no `ON DELETE` action (F3), legacy items have no snapshot and read their gear live (F4), the closet default parent is skipped when it lost capability (F5), new trigger `trg_registration_owner_fixed`, down-migration drop order, and the public-items filter in milestone A. Each migration merges to `main` together with the code that depends on it (ARD-001 merge rule). **Amended 2026-11-25 (milestone D design follow-up, ADR-005 D-7; critic QA `0177479c`, concern `a7ef05cd`):** section 1 names the one read a review decision makes before its transaction; section 2.3 adds `gear.gearReviewRound`, trigger `trg_gear_review_round` and `gear_contribution_closures` (replacing `gear_contribution_merges`); section 4, milestone D, states the exact decision order and the required deterministic race tests. Not decided here and left open for the product owner: the fresh admin decision on a declined, merged or withdrawn contribution (Loom `26789a61`) and deleting a maker, category or top category used only by hidden gear (Loom `8b62ea71`). Milestone D is still not implemented, and this amendment does not freeze migration 000013 (section 2.3).
 
 ## In brief
 
@@ -24,7 +24,8 @@ See ARD-001 for the full requirement map. This document fixes the contract each 
 - **Refusal order** (BR-018, BR-024 AC-11): unknown, foreign or wrong-parent target → **404** (identical body for all three); then malformed or invalid request → **400**; then a state conflict → **409**. A refused request changes nothing.
 - **Body IDs** that differ from the path or caller → 400 after the 404 check (P-2, as today).
 - **Absent vs `null`:** for the new nullable fields listed as *clearable* below, an absent field keeps the stored value and an explicit `null` clears it (the `max_container_weight` precedent, wave 3). All other fields keep today's rule: `null` is treated as absent. The implementation detects presence with `json.RawMessage` or an equivalent.
-- **Transactions:** every write runs in one transaction (`BEGIN IMMEDIATE`, already forced by `utils.SQLiteDSN`), with all checks inside it. Concurrent writers queue, which realizes BR-024 AC-10, BR-031 AC-7, BR-033 AC-2 and BR-034 AC-6. `GET /loadout/:loadout/full` reads its three parts inside one transaction so they describe one state.
+- **Transactions:** every write runs in one transaction (`BEGIN IMMEDIATE`, already forced by `utils.SQLiteDSN`), with all checks inside it. Concurrent writers queue, which realizes BR-024 AC-10, BR-031 AC-7, BR-033 AC-2 and BR-034 AC-6. `GET /loadout/:loadout/full` reads its three parts inside one transaction so they describe one state. **One exception (milestone D, ADR-005 D-7):** a review decision (`/contribution/review/:gear/approve`, `…/merge`, `…/decline`) reads the source gear's state and review round once, after the 401 and 403 checks and before `BEGIN IMMEDIATE`, as an autocommit read of committed data. This *observation* never lets a request succeed; every check that does runs inside the transaction. It only decides whether a request that finds the round ended is a 409 race loser (section 4, milestone D). No other write may read outside its transaction.
+- **Hidden and conflict bodies (milestone D):** every 404 of the contribution and review routes has the same status and body as an unknown gear ID. Every 409 of the review routes has one fixed body that does not say how the round ended; every 409 of the contributor routes for an approved or merged contribution has one fixed body.
 - **Database messages:** triggers raise fixed messages (listed per trigger). The API checks every rule before writing, so a trigger message reaching a handler means a missed check; the handler maps it to the status of the rule and logs it, as ADR-001 D-9 does.
 - **Swagger** is regenerated in every milestone (BR-023 AC-8).
 
@@ -133,6 +134,7 @@ Then replace `registration_effective_weight` with the measured-weight version (s
 |---|---|---|
 | `gear` | `gearCreatorUserId` | `INTEGER REFERENCES users(userId) ON DELETE SET NULL` |
 | `gear` | `gearCatalogState` | `TEXT NOT NULL DEFAULT 'approved' CHECK (gearCatalogState IN ('approved','private','waiting','not_approved') AND (gearCatalogState = 'approved' OR gearCreatorUserId IS NOT NULL))` |
+| `gear` | `gearReviewRound` | `INTEGER NOT NULL DEFAULT 0 CHECK (typeof(gearReviewRound) = 'integer' AND gearReviewRound >= 0 AND (gearCatalogState NOT IN ('waiting','not_approved') OR gearReviewRound >= 1) AND (gearCatalogState <> 'private' OR gearReviewRound = 0))` (added 2026-11-25, ADR-005 D-1 and D-7: `0` until the row first becomes `waiting`; +1 on each entry into `waiting`; round ≥ 1 means "was a contribution"; existing rows get 0). Added after `gearCatalogState`, whose value its CHECK reads |
 | `gear` | `gearStateReason` | `TEXT` (decline reason; cleared on resubmit) |
 | `gear` | `gearStateChangedAt` | `TEXT` |
 | `gear` | `gearCreatedAt` | `TEXT` |
@@ -140,11 +142,33 @@ Then replace `registration_effective_weight` with the measured-weight version (s
 | `manufacture` | `manufactureCreatorUserId` | `INTEGER REFERENCES users(userId) ON DELETE SET NULL` |
 | `manufacture` | `manufactureState` | `TEXT NOT NULL DEFAULT 'approved' CHECK (manufactureState IN ('approved','pending') AND (manufactureState = 'approved' OR manufactureCreatorUserId IS NOT NULL))` |
 
-New table `gear_contribution_merges(mergeId INTEGER PRIMARY KEY AUTOINCREMENT, contributorUserId INTEGER NOT NULL REFERENCES users(userId) ON DELETE CASCADE, contributedGearName TEXT NOT NULL, mergedIntoGearId INTEGER REFERENCES gear(gearId) ON DELETE SET NULL, mergedIntoGearName TEXT NOT NULL, mergedAt TEXT NOT NULL)`.
+New table (amended 2026-11-25; replaces the earlier `gear_contribution_merges`, which had no source gear ID and no withdrawals; ADR-005 D-4 step 5):
 
-Indexes: `gear(gearCatalogState)`, `gear(gearCreatorUserId)`, `gear_contribution_merges(contributorUserId)`.
+```sql
+CREATE TABLE gear_contribution_closures (
+    sourceGearId        INTEGER PRIMARY KEY,   -- the deleted gear.gearId; no foreign key (the row is gone); gear IDs are AUTOINCREMENT and never reused
+    contributorUserId   INTEGER NOT NULL REFERENCES users(userId) ON DELETE CASCADE,
+    outcome             TEXT NOT NULL CHECK (outcome IN ('merged','withdrawn')),
+    contributedGearName TEXT,
+    targetGearId        INTEGER REFERENCES gear(gearId) ON DELETE SET NULL,
+    targetGearName      TEXT,
+    closedAt            TEXT NOT NULL,
+    CHECK ((outcome = 'merged'    AND contributedGearName IS NOT NULL AND targetGearName IS NOT NULL)
+        OR (outcome = 'withdrawn' AND contributedGearName IS NULL AND targetGearId IS NULL AND targetGearName IS NULL))
+);
+```
+
+A merge writes `merged` with the contributed name, G and G's name; a replace writes `withdrawn` with no names. Both are written in the D-4 transaction before the gear row is deleted. `targetGearId` is `SET NULL` when G is deleted later, so a closure never blocks a gear delete; the stored `targetGearName` keeps BR-034 AC-1's "merged into" text.
+
+Indexes: `gear(gearCatalogState)`, `gear(gearCreatorUserId)`, `gear_contribution_closures(contributorUserId)`.
 
 Trigger `trg_registration_gear_visible` (`BEFORE INSERT`, `BEFORE UPDATE OF gearId, userId` on `user_gear_registrations`): the gear must be `approved` or have `gearCreatorUserId = NEW.userId`. Message: `gear is not visible to the registration owner`.
+
+Trigger `trg_gear_review_round` (added 2026-11-25; `BEFORE UPDATE OF gearCatalogState, gearReviewRound ON gear`): refuses the update unless either the row enters `waiting` (`OLD.gearCatalogState IN ('private','not_approved') AND NEW.gearCatalogState = 'waiting'`) and `NEW.gearReviewRound = OLD.gearReviewRound + 1`, or the row does not enter `waiting` and `NEW.gearReviewRound = OLD.gearReviewRound`. Message: `gear review round must advance by one exactly when gear enters waiting`. It backs ADR-005 D-7: a round number that repeated or moved back would let a stale decision apply to a later round. On insert, the API writes round 1 for a new contribution and 0 otherwise; the column CHECK refuses a `waiting` row with round 0 and a `private` row with round ≥ 1.
+
+**Not in 000013, and not decided by this section:** any outcome or schema for a fresh admin decision on a declined, merged or withdrawn contribution (Loom `26789a61`); any change to the references from `gear` to `manufacture`, `gear_category` or `gear_top_category`, any archive or hidden-only state on them, or any change to their delete behavior (Loom `8b62ea71`); any column recording what an admin has seen; any review token or version in a request. **Not frozen:** this section fixes what 000013 must contain for the settled flows. Until milestone D merges, 000013 may still change or grow, including with schema that an owner answer to either question may need.
+
+**Migration test additions:** on a version-12 database with gear, every row is `approved` with round 0 and no closure rows exist; `trg_gear_review_round` refuses a round that stays the same on entry into `waiting`, a round that changes otherwise, and a decrease; the closure CHECK refuses a `withdrawn` row with names and a `merged` row without them; after 000013, a new gear ID is greater than every ID ever deleted (insert, delete, insert).
 
 ### 2.4 Migration `000014_codes` (milestone E)
 
@@ -312,16 +336,54 @@ One immediate transaction:
 | Method and path | Who | Request | Success | Refusals |
 |---|---|---|---|---|
 | `PUT /usergear/new-gear` | any user | `gear_name` (required), `manufacture_id` or `new_manufacture_name` (exactly one), `gear_category_id` (required; top category taken from it), `gear_weight` (≥1, optional), `gear_weight_source` (`maker` or `weighed`, required with a weight), `gear_size_definition`, `gear_product_code` (E), `catalog_state` (`"catalog"` = contribution, or `"private"` = private item, BR-037 AC-1; required, no default, so the client's default (frontend DD-9) is always explicit), `closet_count`, `max_container_weight`, `own_code` (E) | 201 `{"gear": Gear, "registration": UserGear}` | 400 field rules (BR-032 AC-1, BR-037 AC-1); 404 unknown or invisible maker or category |
-| `GET /contribution/list` | any user | — | 200 `[{gear_id \| null, gear_name, gear_catalog_state \| "merged", gear_state_reason, state_changed_at, merged_into_gear_id, merged_into_gear_name}]`: the caller's contributions only (`waiting`, `not_approved`, `approved`, merged); private items are not listed (BR-002 AC-6) | — |
-| `POST /contribution/:gear/update` | creator | gear fields as in `new-gear` (partial, without `catalog_state`) | 200 `Gear` | 404 not the caller's own `private`, `waiting` or `not_approved` gear; 409 approved. Works for private items too (BR-037 AC-4) |
-| `POST /contribution/:gear/submit` | creator | — | 200 `Gear` (`waiting`, reason cleared) | 404; 409 already `waiting` or `approved`. From `private` this is BR-037 AC-5 "send to the catalog": registrations and loadouts are not written, the private maker stays the same row |
-| `POST /contribution/:gear/replace` | creator | `{"gear_id": G}` | 200 `{"replaced_by": Gear, "registrations": n}` | 404 source; 404 G unknown or not approved; 400 G is the source; 409 source `approved` or `private` (BR-037 has no replace) |
+| `GET /contribution/list` | any user | — | 200 `[{gear_id \| null, gear_name, gear_catalog_state \| "merged", gear_state_reason, state_changed_at, merged_into_gear_id, merged_into_gear_name}]`: the caller's contributions only: gear rows created by the caller with `gearReviewRound` ≥ 1 (`waiting`, `not_approved`, `approved`) and the caller's `merged` closures (`gear_id` `null`, `gear_name` from `contributedGearName`, `state_changed_at` from `closedAt`); private items (round 0), gear an admin added directly (approved, round 0) and `withdrawn` closures are not listed (BR-002 AC-6, BR-032 AC-4, BR-034 AC-1) | — |
+| `POST /contribution/:gear/update` | creator | gear fields as in `new-gear` (partial, without `catalog_state`) | 200 `Gear` | contributor-route order below: 404; 409 own approved contribution or own merged closure. Works for private items too (BR-037 AC-4) |
+| `POST /contribution/:gear/submit` | creator | — | 200 `Gear` (`waiting`, reason cleared) | contributor-route order below: 404; 409 already `waiting`, own approved contribution or own merged closure. Increments `gearReviewRound` (`trg_gear_review_round`). From `private` this is BR-037 AC-5 "send to the catalog": registrations and loadouts are not written, the private maker stays the same row |
+| `POST /contribution/:gear/replace` | creator | `{"gear_id": G}` | 200 `{"replaced_by": Gear, "registrations": n}` | contributor-route order below: 404 source; 404 G unknown or not approved; 400 G is the source; 409 own approved contribution, own merged closure, or `private` source (BR-037 has no replace). Writes a `withdrawn` closure (ADR-005 D-4 step 5) |
 | `GET /contribution/review/list` | admin | — | 200 `[{gear_id, gear_name, manufacture_name, manufacture_is_new, category_name, gear_weight, gear_weight_source, gear_size_definition, gear_product_code, contributor_username, submitted_at}]` (only `waiting`) | 401; 403 |
-| `POST /contribution/review/:gear/approve` | admin | — | 200 `Gear` | 404 unknown or not a contribution; 409 not `waiting` |
-| `POST /contribution/review/:gear/merge` | admin | `{"gear_id": G}` | 200 `{"merged_into": Gear, "registrations": n}` | 404; 404 G unknown or not approved; 400 G is the source; 409 not `waiting` |
-| `POST /contribution/review/:gear/decline` | admin | `{"reason": string}` (non-blank) | 200 `Gear` | 404; 400 blank reason; 409 not `waiting` |
+| `POST /contribution/review/:gear/approve` | admin | — | 200 `Gear` | 401; 403; then the review decision order below |
+| `POST /contribution/review/:gear/merge` | admin | `{"gear_id": G}` | 200 `{"merged_into": Gear, "registrations": n}` | 401; 403; source 404 (order below); 404 G unknown or not approved; 400 G is the source; then source 409 (order below). Writes a `merged` closure |
+| `POST /contribution/review/:gear/decline` | admin | `{"reason": string}` (non-blank) | 200 `Gear` | 401; 403; source 404 (order below); 400 blank reason; then source 409 (order below) |
 
-Route groups: `/contribution/review/*` behind `RequireAdmin`; `/contribution/*` owner routes for every authenticated user, where a gear that is not the caller's own non-approved gear is 404 (also for admins, BR-034 AC-5, BR-037 AC-5). The review routes read `waiting` gear only: a private item, or any other non-waiting gear that is not approved, is 404 there exactly like an unknown ID (BR-033 AC-9, OC-002 G-1); approved or already-decided gear that was a contribution is 409 (BR-033 AC-2). Merge and replace follow ADR-005 D-4 exactly; BR-033 AC-8's 409 has no reachable case (ADR-005 D-4), so it needs no branch. There is no operation to make gear private or to delete a private item (BR-037 AC-4, AC-7; P-36). Every catalog and maker read applies the ADR-005 D-2 predicate; admin `POST /gear/:id/update` and `DELETE /gear/:id/delete` treat non-approved gear as 404. Account deletion adds the ADR-005 D-6 steps.
+Route groups: `/contribution/review/*` behind `RequireAdmin`; `/contribution/*` owner routes for every authenticated user. Merge and replace follow ADR-005 D-4 exactly; BR-033 AC-8's 409 has no reachable case (ADR-005 D-4), so it needs no branch. There is no operation to make gear private or to delete a private item (BR-037 AC-4, AC-7; P-36). Every catalog and maker read applies the ADR-005 D-2 predicate; admin `POST /gear/:id/update` and `DELETE /gear/:id/delete` treat non-approved gear as 404. No route outside this table reads `gear_contribution_closures` or `gearReviewRound`. Account deletion adds the ADR-005 D-6 steps (closures go by cascade; approved gear keeps its round). *(Amended 2026-11-25: the two orders below replace the earlier summary, whose 404 and 409 rules contradicted each other for approved and decided contributions.)*
+
+**Review decision order** (approve, merge, decline; ADR-005 D-7). After 401 and 403, the handler reads the source once outside the transaction (section 1) and records the observation: "waiting in round r" if the row is `waiting` with `gearReviewRound = r`, otherwise "not waiting". It then opens `BEGIN IMMEDIATE` and reads the source row, or its closure if there is no row:
+
+| Under the lock | Observed "waiting in round r" | Observed "not waiting" |
+|---|---|---|
+| `waiting` | decision applies if its round is r; **409** if its round is not r (round r ended and a new one began) | decision applies to the current round |
+| `approved`, round ≥ 1 (creator set or `NULL`) | **409** | **409** |
+| `not_approved` | **409** | **open: Loom `26789a61`** |
+| no row, closure `merged` or `withdrawn` | **409** | **open: Loom `26789a61`** |
+| no row, no closure; or `private`; or `approved` with round 0 | 404 (unknown-ID body) | 404 (unknown-ID body) |
+
+Source 404 comes first and source 409 last, so a merge's target checks (404, 400) and a decline's reason check (400) run between them (section 1). Every review 409 uses the same body. The two cells marked open have no specified outcome; an implementation must not choose one silently, and nothing else in this table depends on them.
+
+**Contributor-route order** (update, submit, replace; BR-034 AC-4 to AC-6), judged only against the state under the lock:
+1. 404 (unknown-ID body, for admins too) unless the ID is the caller's own live gear with round ≥ 1 or in state `private`, or the caller's own `merged` closure. So another user's gear, gear the caller added as an admin (approved, round 0), the caller's own `withdrawn` closure, and an unknown ID are all 404.
+2. 409 for the caller's own approved contribution or own `merged` closure.
+3. Otherwise the ADR-005 D-1 transitions and the 409s listed in the table above.
+
+**Required tests for ADR-005 D-7 (milestone D).** Each runs through `newRouter` on a file database opened with `utils.SQLiteDSN` (WAL, `BEGIN IMMEDIATE`). Races use a test seam in the review handler between the observation read and `BEGIN IMMEDIATE`: the losing request is paused there after its real read, the competing operations run and commit, then it is released. No test relies on timing loops. In every refused case the refused request itself changes nothing: the gear row, its registrations, the user's loadout rows and the closure table are byte-for-byte as they were just before it was released.
+
+| # | Setup and interleaving | Expected |
+|---|---|---|
+| T-D1 | A and B observe round 1; A declines (commit); the contributor submits (round 2); release B's approve | B 409; gear `waiting`, round 2. **Regression for concern `a7ef05cd`: must fail if the handler compares only the state under the lock** |
+| T-D2 | After T-D1, admin C makes a new approve request | 200; gear `approved`, round 2 |
+| T-D3 | B observes round 1; A approves; release B's decline | B 409 |
+| T-D4 | B observes round 1; A merges into G; release B's approve | B 409; `merged` closure present |
+| T-D5 | B observes round 1; the contributor replaces with H; release B's merge | B 409; `withdrawn` closure present |
+| T-D6 | B observes round 1; the contributor edits a field (still round 1); release B's approve | 200 |
+| T-D7 | B observes round 1; the contributor deletes their account; release B's approve | B 404, same body as an unknown ID |
+| T-D8 | B observes "not waiting" (declined); the contributor submits (round 2); release B's approve | 200 |
+| T-D9 | Contributor edits, submits and replaces after a merge, and after an approval | 409; another user and an admin on the same IDs: 404, unknown-ID body |
+| T-D10 | Approved contribution whose creator deleted their account | review routes 409; contributor routes 404 for everyone |
+| T-D11 | Review routes on a private item, on gear an admin added (round 0), on an unknown ID | 404, identical bodies |
+| T-D12 | Contributor replaces, then repeats the replace and an edit on the same ID | 404 |
+| T-D13 | An admin approval commits, then the contributor's replace runs (contributor routes make no observation, so this sequence is the race outcome) | contributor 409 (BR-034 AC-6) |
+| T-D14 | OC-002 sweep with a merged ID and a withdrawn ID on every catalog, maker, lookup, registration-create, loadout and public route, as the contributor, another user and an admin | same as an unknown ID |
+
+The two open cells of the review table get no test until the product owner answers Loom `26789a61`.
 
 ### Milestone E — codes
 

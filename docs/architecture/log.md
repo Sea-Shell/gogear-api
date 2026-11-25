@@ -3,10 +3,14 @@ type: Log
 title: Architecture change log
 description: Chronological record of changes to the GoGear API architecture bundle.
 tags: [log]
-timestamp: 2026-11-24T00:00:00Z
+timestamp: 2026-11-25T00:00:00Z
 ---
 
 # Architecture change log
+
+## 2026-11-25
+
+- **Amendment (milestone D design follow-up; documentation only, not implemented, not merged, not released):** [ADR-005](/docs/architecture/decisions/adr-005-gear-catalog-states-contributions-and-private-items.md) (D-1, D-4 step 5, D-6, new D-7, options R-A to R-E, Confirmation, new "Open, not decided here") and [ARS-001](/docs/architecture/spec/ars-001-loadout-loop-schema-and-api.md) (sections 1, 2.3 and 4 milestone D) answer critic QA `0177479c` and concern `a7ef05cd`: comparing only the state under the lock let a decision that lost round 1 approve the contributor's resubmitted round 2. Now each entry into `waiting` adds one to `gear.gearReviewRound` (guarded by trigger `trg_gear_review_round`); a review decision observes the source once before `BEGIN IMMEDIATE` and takes effect only if the same round is still waiting under the lock, otherwise 409 with one fixed body. Round ≥ 1 marks a contribution, so an approved contribution stays distinct from gear an admin added, also after its creator's account is deleted. `gear_contribution_merges` becomes `gear_contribution_closures`, keyed by the deleted gear's ID and written for merges (`merged`) and replaces (`withdrawn`), which gives the creator's 409 after a merge (BR-034 AC-4) and the losing decision's 409 after a merge or replace (BR-033 AC-2); account deletion removes them by cascade. Closures and rounds are read only by the contribution and review routes, so ordinary visibility (D-2) is unchanged. The earlier timing-loop race test is replaced by deterministic seam tests T-D1 to T-D14. [ARD-001](/docs/architecture/design/ard-001-loadout-planning-and-packing.md) map rows for BR-033 and BR-034 and the 000013 migration test updated. Left open for the product owner, with no outcome or schema chosen: a fresh admin decision on a declined, merged or withdrawn contribution (Loom `26789a61`) and deleting a maker, category or top category that only hidden gear uses (Loom `8b62ea71`). Migration 000013 is not frozen by this change. No requirement text changed.
 
 ## 2026-11-24
 

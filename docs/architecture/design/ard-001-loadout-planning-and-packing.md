@@ -3,7 +3,7 @@ type: Architecture Design
 title: ARD-001 Loadout planning and packing - API realization
 description: How gogear-api realizes BR-023 to BR-037 (including private items), OC-002 and the 2026-11-22 amendments - registration-backed loadout items, a place table per loadout for bags, Worn and Last minute, progress as columns, weights computed by views, gear catalog states with one visibility rule, codes, five additive milestones and a final cutover so the deployed frontend never breaks.
 tags: [architecture, loadouts, places, packing, weight, catalog-contributions, private-items, migration, release, loadout-planning]
-timestamp: 2026-11-22T00:00:00Z
+timestamp: 2026-11-25T00:00:00Z
 ---
 
 # ARD-001 — Loadout planning and packing: API realization
@@ -53,10 +53,10 @@ Milestones as given by the dispatcher (A to E). Where the requirements index ord
 | BR-030 AC-1 to AC-5 | **A** (accepted by the dispatcher), snapshot uses measured weight from B | ADR-003 D-3; delete trigger and FK actions | BR-030 verification incl. injected failure |
 | BR-031 AC-1 to AC-8 | C | ARS-001 copy | BR-031 verification |
 | BR-032 AC-1 to AC-7 | D | ADR-005 D-1, D-3; `new-gear` | BR-032 verification |
-| BR-033 AC-1 to AC-7 | D | ADR-005 D-1, D-4; review routes | BR-033 verification incl. race |
+| BR-033 AC-1 to AC-7 | D | ADR-005 D-1, D-4, D-7 (review rounds, same-round 409; amended 2026-11-25); review routes | BR-033 verification; deterministic race tests ARS-001 T-D1 to T-D8, T-D10, T-D11 |
 | BR-033 AC-8 (merge keeps everything the user provided) | D | ADR-005 D-4: only registration `gearId` (and detached items' `detachedGearId`) written; no loss path, so its 409 is unreachable | row-diff test before and after merge |
 | BR-033 AC-9 | D | review list reads `waiting` only | private item never in the list |
-| BR-034 AC-1 to AC-7 | D | ADR-005 D-1, D-4; contribution routes; `gear_contribution_merges` | BR-034 verification |
+| BR-034 AC-1 to AC-7 | D | ADR-005 D-1, D-4, D-7; contribution routes; `gear_contribution_closures` (amended 2026-11-25) | BR-034 verification; ARS-001 milestone D tests T-D9, T-D12, T-D13 |
 | BR-035 AC-1 to AC-7 | E | migration 000014; lookup | BR-035 verification |
 | BR-036 AC-1 to AC-5 | B | `closetCount` | BR-036 verification |
 | OC-001 G-3, invariant | A to D | triggers of ADR-003 D-5 and ADR-005 D-5; merge exception ADR-005 D-4 | direct-SQL trigger tests; merge row-diff test |
@@ -153,7 +153,7 @@ Every new operation is listed in ARS-001 section 4 with its refusals. Paired ope
 ## Verification and composition
 
 1. **Deployed-frontend replay suite** (ADR-004), run in every milestone.
-2. **Migration tests**: 000011 on a version-10 database (matched, unmatched, orphan items; loadouts without items); 000012 view replacement; 000013 on existing gear (all `approved`); 000014; cutover.
+2. **Migration tests**: 000011 on a version-10 database (matched, unmatched, orphan items; loadouts without items); 000012 view replacement; 000013 on existing gear (all `approved`, review round 0, no closures; round trigger and closure CHECKs, ARS-001 2.3); 000014; cutover.
 3. **Requirement verification semantics** of each BR and OC as API tests through `newRouter`, as the existing `*_authz_test.go` do.
 4. **Direct-SQL trigger tests** for I-1 to I-4 and the registration visibility trigger.
 5. **Composition checks**: delete a registration that is a bag containing a bag with ticked items, then copy the loadout (detached item left out, nesting correct); merge a contribution whose registration is a bag in two loadouts with ticks and a closed state (I-8 row diff); BR-029 AC-3 example after each of: measured weight change, catalog edit, merge.
