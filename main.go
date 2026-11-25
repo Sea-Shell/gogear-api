@@ -326,6 +326,9 @@ func newRouter(config *models.Config, db *sql.DB, log *zap.SugaredLogger) *gin.E
 	// User Gear endpoints
 	endpoints.RegisterUserGearRoutes(userGearGroup)
 
+	// Contributor endpoints (list, edit, send; the caller's own gear only)
+	endpoints.RegisterContributionRoutes(v1.Group("/contribution"))
+
 	// Container endpoints
 	endpoints.RegisterContainerRoutes(containerGroup)
 

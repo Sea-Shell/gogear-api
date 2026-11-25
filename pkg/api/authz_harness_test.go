@@ -152,6 +152,7 @@ func newAuthzEnvWithAuth(t *testing.T, auth *models.Auth) *authzEnv {
 	RegisterLoadoutRoutes(v1.Group("/loadout"))
 	RegisterPublicLoadoutRoutes(router.Group("/api/v1/public"))
 	RegisterUserGearRoutes(v1.Group("/usergear"))
+	RegisterContributionRoutes(v1.Group("/contribution"))
 	RegisterContainerRoutes(v1.Group("/container"))
 
 	env.V1 = v1
