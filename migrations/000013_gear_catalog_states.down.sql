@@ -6,13 +6,16 @@
 -- state columns would turn that gear into ordinary catalog gear for every
 -- user, which publishes private items and unapproved contributions (OC-002).
 -- The refusal raises through a throw-away trigger so that the message says
--- what to do. The schema and data are left exactly as they were; as after any
--- failed step, golang-migrate leaves its version marked dirty, and the
--- operator clears that with `force 13` once the data is dealt with.
+-- what to do: restore the pre-migration backup (ADR-006). It never tells the
+-- operator to approve, delete or otherwise change the hidden data. The schema
+-- and data are left exactly as they were; as after any failed step,
+-- golang-migrate leaves its version marked dirty (version 12). Two ways out:
+-- `force 13` marks version 13 clean again and loses nothing, or the backup
+-- restore, which also drops every write made since 000013 was applied.
 CREATE TEMP TABLE m13_down_guard (x INTEGER);
 CREATE TEMP TRIGGER m13_down_guard_refuse BEFORE INSERT ON m13_down_guard
 BEGIN
-    SELECT RAISE(ABORT, 'cannot roll back 000013: gear or makers that are not approved still exist; delete or approve them, or restore the pre-migration backup');
+    SELECT RAISE(ABORT, 'cannot roll back 000013: private, waiting or declined gear or pending makers still exist, and dropping the state columns would expose them; to return to the older release, restore the documented pre-migration backup');
 END;
 INSERT INTO m13_down_guard
 SELECT 1 WHERE EXISTS (SELECT 1 FROM gear WHERE gearCatalogState <> 'approved')
