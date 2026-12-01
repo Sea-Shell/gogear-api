@@ -3,10 +3,14 @@ type: Log
 title: Anchors change log
 description: Chronological record of changes to the anchors bundle.
 tags: [log]
-timestamp: 2026-11-23T00:00:00Z
+timestamp: 2026-12-01T00:00:00Z
 ---
 
 # Anchors change log
+
+## 2026-12-01
+
+- **Amendment:** [Release and deployment decisions, RD4](/docs/anchors/release-and-deployment.md) records the owner's accepted intent, relayed by the coordinating session: the running API reports its version in `/health`, the version is embedded in the image, and the deployed image is exactly what the release built.
 
 ## 2026-11-23
 

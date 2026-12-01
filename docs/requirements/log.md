@@ -3,10 +3,14 @@ type: Log
 title: Requirements change log
 description: Chronological record of changes to the GoGear API requirements bundle.
 tags: [log]
-timestamp: 2026-11-25T00:00:00Z
+timestamp: 2026-12-01T00:00:00Z
 ---
 
 # Requirements change log
+
+## 2026-12-01
+
+- **Creation and amendment (release build identity):** [BR-039](/docs/requirements/requirements/br-039-health-reports-running-build-version.md) adds the running build's version to `/health`, preserving the existing health behavior and Swagger's API contract version. [BR-022](/docs/requirements/requirements/br-022-merge-to-main-releases-and-deploys.md) gains AC-9, which checks the source selected by the release tag and verifies the version served by the pushed digest before deploying that same digest. Missing or failed verification blocks deploy. The [index](/docs/requirements/index.md) records the change and its evidence boundary. Earlier release evidence remains historical; implementation and independent verification of this change are pending.
 
 ## 2026-11-25
 

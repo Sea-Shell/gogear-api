@@ -1,14 +1,14 @@
 ---
 type: Anchor
 title: Release and deployment decisions
-description: Product-owner decision that a merge to main releases and deploys a new version of the GoGear API to the owner's Kubernetes server through the existing release workflow, with no manual step, and the consequences for data changes that ship with a release, including the application's own backup before it changes the database schema.
+description: Product-owner decisions on automatic release and deployment, automatic backup before schema changes, and identifying the release that the running GoGear API was built from.
 tags: [release, deployment, ci-cd, product-decision]
-timestamp: 2026-11-23T00:00:00Z
+timestamp: 2026-12-01T00:00:00Z
 ---
 
 # Release and deployment decisions
 
-**Status:** Accepted by the product owner on 2026-11-22. Relayed verbatim to the requirements author by the orchestrating session for the release-pipeline work.
+**Status:** Accepted. The original release decisions were relayed by the orchestrating session on 2026-11-22; later owner decisions are dated below.
 
 **Why this exists:** The release workflow last deployed successfully on 2026-06-24 (run 28101251749, found by research on 2026-11-22). No later merge to `main` is known to have reached the server, so changes merged after that date, including the access-control remediation and the container-capability change, are presumed not to be running there. The owner wants the release path to work again, and wants every future version to reach the server without anyone doing anything after the merge.
 
@@ -50,6 +50,12 @@ The rules are in [BR-038](/docs/requirements/requirements/br-038-backup-before-s
 In the milestone A discussion, the owner was asked one question: “if the automatic backup fails, should the app stop without upgrading?” The owner replied, “yes, as you recommend.” The coordinating session relayed the question and answer for PR #490.
 
 The owner chose **Refuse**: if the automatic pre-migration backup fails, the application stops without upgrading rather than migrating with a warning. This confirms the existing behavior in [BR-038 AC-8](/docs/requirements/requirements/br-038-backup-before-schema-migration.md). It does not answer Q-9, which concerns a migration that fails *after* a good backup.
+
+### RD4 — The running API reports the version of the image the release built (2026-12-01)
+
+The coordinating session relayed the owner's accepted intent: show the running version in `/health`, embed it in the image, and make sure the deployed content is exactly what the release builds. The owner should be able to tell what is running without relying on what a mutable registry tag currently names.
+
+[BR-039](/docs/requirements/requirements/br-039-health-reports-running-build-version.md) defines the health response behavior. [BR-022 AC-9](/docs/requirements/requirements/br-022-merge-to-main-releases-and-deploys.md) defines the release check. This does not change what Swagger's API contract version means or make `/health` a new readiness check.
 
 ## Context (not a requirement)
 
