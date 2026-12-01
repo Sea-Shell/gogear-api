@@ -15,6 +15,7 @@ Technical realization decisions for accepted requirements. Requirements live in 
 ## Designs
 
 - [ARD-001 Loadout planning and packing: API realization](/docs/architecture/design/ard-001-loadout-planning-and-packing.md): how ADR-003 to ADR-005 compose, the requirement map, invariants, milestones A to E plus the cutover, and the migration sequence. Amended 2026-11-25 (BR-033, BR-034 rows) and 2026-12-01 (BR-001 AC-9, OC-002 G-6 rows; D6 boundary). Accepted; milestone A implemented, milestone B implemented in code (milestone B), milestone C implemented in code (copy, no migration), milestone D implemented in code on its own branch (migration 000013; not merged), milestone E and the cutover not.
+- [ARD-002 Release build identity: `/health` version and pre-deploy image verification](/docs/architecture/design/ard-002-release-build-identity.md): `version` from `main.appVersion`, the verified tag checkout as an explicit build context, the pushed digest fetched from the registry and run as a disposable container, and only that checked digest reaching the deploy job; the exact claim, its residual risk and the architect's decisions (supplemental provenance check, baseline `latest` push kept) are in the document (BR-039, BR-022 AC-9). Implemented on branch `feat/release-build-identity` (not merged); independent review pending.
 
 ## Specifications
 

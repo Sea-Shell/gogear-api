@@ -41,7 +41,7 @@ const (
 
 // appVersion is the release tag, set at build time with
 // -ldflags "-X main.appVersion=<tag>" (Dockerfile ARG VERSION). It is part of
-// every backup name.
+// every backup name and is the version GET /health reports (BR-039).
 var appVersion = "dev"
 
 var googleConf *oauth2.Config
@@ -308,7 +308,7 @@ func newRouter(config *models.Config, db *sql.DB, log *zap.SugaredLogger) *gin.E
 	containerGroup := v1.Group("/container")
 
 	// The routes
-	router.GET("/health", endpoints.ReturnHealth)
+	router.GET("/health", endpoints.ReturnHealth(appVersion))
 
 	authGroup := router.Group("/auth")
 	authGroup.GET("/google/callback", endpoints.GoogleAuthCallback)

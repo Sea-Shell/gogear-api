@@ -394,6 +394,9 @@ definitions:
         type: string
       updated:
         type: string
+      version:
+        description: Version is the running build's release tag, or "dev" (BR-039).
+        type: string
     type: object
   models.Loadout:
     properties:
@@ -4025,7 +4028,9 @@ paths:
     get:
       consumes:
       - application/json
-      description: Get health status of application
+      description: Get health status of application and the version of the running
+        build. version is the release tag embedded in the image, or "dev" for a development
+        build.
       produces:
       - application/json
       responses:
