@@ -393,24 +393,41 @@ func TestNewGear_FieldRulesRefuseAndStoreNothing(t *testing.T) {
 	}
 }
 
-// ARS-001 section 1: an unknown or hidden reference is 404 before a field
-// error is 400, and the 404 for a hidden maker is the 404 for an unknown one.
-func TestNewGear_UnknownReferencesAre404BeforeFieldErrors(t *testing.T) {
+// ARS-001 section 1 and BR-032 AC-1: an unknown maker is a hidden target, 404
+// before a field error is 400, and a maker that is hidden from the caller gets
+// the same 404 body. A sub-category that does not exist is invalid input: 400,
+// with nothing stored, and never the 404 of a hidden target.
+func TestNewGear_UnknownMakerIs404AndUnknownSubCategoryIs400(t *testing.T) {
 	w := newNGWorld(t)
 	before := w.counts()
+
+	unknownMaker := w.put(w.tokA, w.body(map[string]any{"new_manufacture_name": nil, "manufacture_id": 999999}))
 	for name, body := range map[string]map[string]any{
-		"unknown category":                     w.body(map[string]any{"gear_category_id": 999999}),
-		"unknown category, blank name":         w.body(map[string]any{"gear_category_id": 999999, "gear_name": ""}),
-		"unknown category, bad state":          w.body(map[string]any{"gear_category_id": 999999, "catalog_state": "x"}),
 		"unknown maker, blank name":            w.body(map[string]any{"new_manufacture_name": nil, "manufacture_id": 999999, "gear_name": ""}),
 		"unknown maker, no category":           w.body(map[string]any{"new_manufacture_name": nil, "manufacture_id": 999999, "gear_category_id": nil}),
 		"unknown maker with a new maker name":  w.body(map[string]any{"manufacture_id": 999999}),
-		"negative category":                    w.body(map[string]any{"gear_category_id": -1}),
 		"unknown maker, weight without source": w.body(map[string]any{"new_manufacture_name": nil, "manufacture_id": 999999, "gear_weight": 5}),
+		"unknown maker, unknown category":      w.body(map[string]any{"new_manufacture_name": nil, "manufacture_id": 999999, "gear_category_id": 999999}),
 	} {
 		r := w.put(w.tokA, body)
 		if r.Code != http.StatusNotFound {
 			t.Errorf("%s = %d %s, want 404", name, r.Code, r.Body.String())
+		} else if errBody(r) != errBody(unknownMaker) {
+			t.Errorf("%s answers %q, want the unknown-maker body %q", name, errBody(r), errBody(unknownMaker))
+		}
+	}
+
+	for name, body := range map[string]map[string]any{
+		"unknown category":             w.body(map[string]any{"gear_category_id": 999999}),
+		"unknown category, new maker":  w.body(map[string]any{"gear_category_id": 999999, "new_manufacture_name": "zz-ng-new-maker", "manufacture_id": nil}),
+		"unknown category, private":    w.body(map[string]any{"gear_category_id": 999999, "catalog_state": "private"}),
+		"unknown category, blank name": w.body(map[string]any{"gear_category_id": 999999, "gear_name": ""}),
+		"unknown category, bad state":  w.body(map[string]any{"gear_category_id": 999999, "catalog_state": "x"}),
+		"negative category":            w.body(map[string]any{"gear_category_id": -1}),
+		"zero category":                w.body(map[string]any{"gear_category_id": 0}),
+	} {
+		if r := w.put(w.tokA, body); r.Code != http.StatusBadRequest {
+			t.Errorf("%s = %d %s, want 400", name, r.Code, r.Body.String())
 		}
 	}
 	if w.counts() != before {

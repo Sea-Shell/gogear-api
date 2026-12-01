@@ -37,14 +37,20 @@ import (
 // identity or state field of the body takes effect (BR-017).
 
 var (
-	errMakerNotFound    = &opError{http.StatusNotFound, "Manufacturer not found"}
-	errCategoryNotFound = &opError{http.StatusNotFound, "Category not found"}
+	// errMakerNotFound is the one 404 for a maker the caller cannot use: an
+	// unknown one and another user's pending one answer alike (OC-002 G-2).
+	errMakerNotFound = &opError{http.StatusNotFound, "Manufacturer not found"}
+	// errUnknownSubCategory is the 400 for a gear_category_id that names no
+	// sub-category. Sub-categories are shared catalog data every user may
+	// read, so a missing one is invalid input, not a hidden target (BR-032
+	// AC-1 and its verification, BR-034 AC-2, BR-037 AC-1; ARS-001 section 4).
+	errUnknownSubCategory = &opError{http.StatusBadRequest, "gear_category_id must name an existing sub-category"}
 )
 
 // newGearFields is a request that passed (or, in err, failed) the field rules.
-// The reference IDs are filled whenever they could be read, even when another
-// field is invalid, so the handler can answer 404 for a hidden or unknown
-// reference before it answers 400 (ARS-001 section 1).
+// The maker ID is filled whenever it could be read, even when another field is
+// invalid, so the handler can answer 404 for a hidden or unknown maker before
+// it answers 400 (ARS-001 section 1).
 type newGearFields struct {
 	err error // first field-rule failure, nil when the request is valid
 
@@ -212,7 +218,7 @@ func parseNewGearFields(data []byte) (f newGearFields) {
 // InsertNewGear adds new gear and a registration of it for the caller
 //
 //	@Summary		Add new gear and put it in my closet
-//	@Description	Creates gear that is not in the catalog yet (with a new maker if needed) and one registration of it owned by the caller, both or neither. catalog_state is required: "catalog" adds a contribution that only the caller sees until an admin approves it (an admin's own catalog gear is approved at once), "private" adds a private item that only the caller sees, admins included. Give exactly one of manufacture_id (an existing maker the caller can see) and new_manufacture_name (a maker created with the gear; it is visible only to the caller until an admin approves gear that uses it). gear_category_id is a sub-category; the top category is taken from it. gear_weight (whole grams, 1 to 2147483647) is optional and needs gear_weight_source ("maker" or "weighed"); "weighed" also becomes the registration's measured weight. closet_count (default 1) and max_container_weight are registration fields. The request never decides the owner or the state. An unknown or hidden maker or sub-category is 404, before a field error is 400. A name that looks like existing gear is not refused. The product code and own code fields of milestone E are not read yet.
+//	@Description	Creates gear that is not in the catalog yet (with a new maker if needed) and one registration of it owned by the caller, both or neither. catalog_state is required: "catalog" adds a contribution that only the caller sees until an admin approves it (an admin's own catalog gear is approved at once), "private" adds a private item that only the caller sees, admins included. Give exactly one of manufacture_id (an existing maker the caller can see) and new_manufacture_name (a maker created with the gear; it is visible only to the caller until an admin approves gear that uses it). gear_category_id is a sub-category; the top category is taken from it. gear_weight (whole grams, 1 to 2147483647) is optional and needs gear_weight_source ("maker" or "weighed"); "weighed" also becomes the registration's measured weight. closet_count (default 1) and max_container_weight are registration fields. The request never decides the owner or the state. An unknown maker, or another user's hidden one, is 404 (the same body for both), before a field error is 400; a gear_category_id that names no sub-category is 400, with the other field errors. A name that looks like existing gear is not refused. The product code and own code fields of milestone E are not read yet.
 //	@Security		BearerAuth
 //	@Tags			User gear
 //	@Accept			json
@@ -237,8 +243,9 @@ func InsertNewGear(c *gin.Context) {
 	var result models.NewGearResult
 	ctx := c.Request.Context()
 	err = inTx(ctx, db, func(tx *sql.Tx) error {
-		// References first (404), then the field rules (400): ARS-001
-		// section 1. A maker the caller cannot see answers as an unknown one.
+		// A maker the caller cannot see is a hidden target: 404, before any
+		// field rule (ARS-001 section 1), and the same 404 as an unknown one.
+		// A missing sub-category is invalid input: 400, with the field rules.
 		if f.makerID != nil {
 			visible, err := makerVisibleTo(ctx, tx, *f.makerID, callerID)
 			if err != nil {
@@ -248,19 +255,17 @@ func InsertNewGear(c *gin.Context) {
 				return errMakerNotFound
 			}
 		}
-		var topCategoryID int64
-		if f.categoryID != nil {
-			err := tx.QueryRowContext(ctx,
-				`SELECT categoryTopCategoryId FROM gear_category WHERE categoryId = ?`, *f.categoryID).Scan(&topCategoryID)
-			if isNoRows(err) {
-				return errCategoryNotFound
-			}
-			if err != nil {
-				return fmt.Errorf("read sub-category: %w", err)
-			}
-		}
 		if f.err != nil {
 			return badRequest(f.err.Error())
+		}
+		var topCategoryID int64
+		err := tx.QueryRowContext(ctx,
+			`SELECT categoryTopCategoryId FROM gear_category WHERE categoryId = ?`, *f.categoryID).Scan(&topCategoryID)
+		if isNoRows(err) {
+			return errUnknownSubCategory
+		}
+		if err != nil {
+			return fmt.Errorf("read sub-category: %w", err)
 		}
 		// A new gear row newly assigns its maker, sub-category and top
 		// category; none may be archived (ADR-005 D-8). A new maker is pending

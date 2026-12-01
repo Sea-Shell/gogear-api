@@ -498,7 +498,7 @@ func TestContribution_UpdateBodyCannotChooseStateOwnerOrRegistration(t *testing.
 // creator, and for the creator's gear that is not a contribution, every route
 // answers as for an unknown ID, admins included; the creator's own approved or
 // merged contribution is 409 with one fixed body; and the order is source 404,
-// reference 404, field 400, state 409.
+// hidden maker 404, input 400 (a field or a missing sub-category), state 409.
 func TestContribution_RefusalOrderAndNotFoundForEveryoneElse(t *testing.T) {
 	w := newCOWorld(t)
 	priv := w.private(w.tokA, "zz-co-ro-private", nil).Gear.ID
@@ -563,12 +563,16 @@ func TestContribution_RefusalOrderAndNotFoundForEveryoneElse(t *testing.T) {
 			}
 		}
 	}
-	// 404 for a reference, then 400 for a field, both before the 409.
-	if r := w.post(w.tokA, appr, "update", map[string]any{"gear_category_id": 999999, "gear_weight": 0}); r.Code != http.StatusNotFound {
-		t.Errorf("closed contribution with an unknown sub-category = %d, want 404 before 409", r.Code)
+	// 404 for a hidden maker, then 400 for input (a field, or a sub-category
+	// that does not exist), both before the 409.
+	if r := w.post(w.tokA, appr, "update", map[string]any{"gear_category_id": 999999}); r.Code != http.StatusBadRequest {
+		t.Errorf("closed contribution with an unknown sub-category = %d, want 400 before 409", r.Code)
 	}
 	if r := w.post(w.tokA, merged, "update", map[string]any{"manufacture_id": 999999}); r.Code != http.StatusNotFound {
 		t.Errorf("merged contribution with an unknown maker = %d, want 404 before 409", r.Code)
+	}
+	if r := w.post(w.tokA, merged, "update", map[string]any{"manufacture_id": 999999, "gear_category_id": 999999, "gear_weight": 0}); r.Code != http.StatusNotFound {
+		t.Errorf("unknown maker with an unknown sub-category = %d, want the maker's 404", r.Code)
 	}
 	for _, id := range []int64{appr, merged} {
 		for _, body := range []any{invalid, `{}`} {
@@ -577,9 +581,15 @@ func TestContribution_RefusalOrderAndNotFoundForEveryoneElse(t *testing.T) {
 			}
 		}
 	}
-	// An unknown reference before a field error also on an editable contribution.
-	if r := w.post(w.tokA, priv, "update", `{"gear_category_id":999999,"gear_weight":0}`); r.Code != http.StatusNotFound {
-		t.Errorf("unknown sub-category with a bad weight = %d, want 404", r.Code)
+	// A sub-category that does not exist is 400 on an editable contribution
+	// too, with or without another field error, and changes nothing.
+	for _, body := range []string{`{"gear_category_id":999999,"gear_weight":0}`, `{"gear_category_id":999999}`, `{"gear_category_id":-1}`, `{"gear_name":"x","gear_category_id":999999}`} {
+		if r := w.post(w.tokA, priv, "update", body); r.Code != http.StatusBadRequest {
+			t.Errorf("unknown sub-category %s = %d %s, want 400", body, r.Code, r.Body.String())
+		}
+	}
+	if w.everything() != before {
+		t.Fatalf("a refused request changed stored data")
 	}
 	// Sending a waiting contribution again is its own 409.
 	if r := w.post(w.tokA, wait, "submit", nil); r.Code != http.StatusConflict || errBody(r) == closedBody {

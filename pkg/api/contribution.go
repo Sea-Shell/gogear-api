@@ -133,8 +133,8 @@ func ListContributions(c *gin.Context) {
 
 // contributionUpdate is an edit request that passed (or, in err, failed) the
 // field rules. The reference IDs are filled whenever they could be read, so
-// the handler can answer 404 for an unknown or hidden reference before it
-// answers 400 (ARS-001 section 1).
+// the handler can answer 404 for an unknown or hidden maker before it answers
+// 400 (ARS-001 section 1); a missing sub-category is one of the 400s.
 type contributionUpdate struct {
 	err error
 
@@ -198,7 +198,7 @@ func parseContributionUpdate(data []byte) (u contributionUpdate) {
 // UpdateContribution edits one of the caller's own contributions or private items
 //
 //	@Summary		Edit my contribution or private item
-//	@Description	Changes the fields a body names on gear the caller added, while it is private, waiting or not approved: gear_name, a maker (manufacture_id the caller can see, or new_manufacture_name, a maker created with the change and visible only to the caller until an admin approves gear that uses it), gear_category_id (a sub-category; the top category is taken from it), gear_weight with gear_weight_source ("maker" or "weighed"; a changed catalog weight changes no measured weight) and gear_size_definition. An absent or null field keeps its value, so a weight cannot be removed this way. The state, the review round and the creator never change here: an edit keeps a private item private, a waiting contribution waiting and a not-approved one not approved until it is sent again. Registrations and loadouts are not touched. Anyone but the creator, admins included, gets 404, as for an unknown ID; so does the creator's own gear that is not a contribution or private item. The creator's own approved or merged contribution is 409. Order: 404, then 400, then 409.
+//	@Description	Changes the fields a body names on gear the caller added, while it is private, waiting or not approved: gear_name, a maker (manufacture_id the caller can see, or new_manufacture_name, a maker created with the change and visible only to the caller until an admin approves gear that uses it), gear_category_id (a sub-category; the top category is taken from it), gear_weight with gear_weight_source ("maker" or "weighed"; a changed catalog weight changes no measured weight) and gear_size_definition. An absent or null field keeps its value, so a weight cannot be removed this way. The state, the review round and the creator never change here: an edit keeps a private item private, a waiting contribution waiting and a not-approved one not approved until it is sent again. Registrations and loadouts are not touched. Anyone but the creator, admins included, gets 404, as for an unknown ID; so does the creator's own gear that is not a contribution or private item. The creator's own approved or merged contribution is 409. An unknown or hidden maker is 404 (the same body for both) and a gear_category_id that names no sub-category is 400. Order: 404, then 400, then 409.
 //	@Security		BearerAuth
 //	@Tags			Contributions
 //	@Accept			json
@@ -234,7 +234,9 @@ func UpdateContribution(c *gin.Context) {
 			return err
 		}
 
-		// References (404), then field rules (400), then state (409).
+		// A hidden target (404), then input errors (400), then state (409).
+		// A maker the caller cannot see is a hidden target. A missing
+		// sub-category is invalid input, so it is a 400 with the field rules.
 		if u.makerID != nil {
 			visible, err := makerVisibleTo(ctx, tx, *u.makerID, callerID)
 			if err != nil {
@@ -244,22 +246,22 @@ func UpdateContribution(c *gin.Context) {
 				return errMakerNotFound
 			}
 		}
-		var topCategoryID int64
-		if u.categoryID != nil {
-			err := tx.QueryRowContext(ctx,
-				`SELECT categoryTopCategoryId FROM gear_category WHERE categoryId = ?`, *u.categoryID).Scan(&topCategoryID)
-			if isNoRows(err) {
-				return errCategoryNotFound
-			}
-			if err != nil {
-				return fmt.Errorf("read sub-category: %w", err)
-			}
-		}
 		if u.err != nil {
 			return badRequest(u.err.Error())
 		}
 		if u.bodyID != nil && *u.bodyID != gearID {
 			return badRequest("gear_id in the body does not match the path")
+		}
+		var topCategoryID int64
+		if u.categoryID != nil {
+			err := tx.QueryRowContext(ctx,
+				`SELECT categoryTopCategoryId FROM gear_category WHERE categoryId = ?`, *u.categoryID).Scan(&topCategoryID)
+			if isNoRows(err) {
+				return errUnknownSubCategory
+			}
+			if err != nil {
+				return fmt.Errorf("read sub-category: %w", err)
+			}
 		}
 		if src.closed() {
 			return errContributionClosed
