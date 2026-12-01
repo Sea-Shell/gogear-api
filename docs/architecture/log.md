@@ -3,10 +3,18 @@ type: Log
 title: Architecture change log
 description: Chronological record of changes to the GoGear API architecture bundle.
 tags: [log]
-timestamp: 2026-11-25T00:00:00Z
+timestamp: 2026-12-01T00:00:00Z
 ---
 
 # Architecture change log
+
+## 2026-12-01
+
+- **Amendment (milestone D, owner decisions [LP9 and LP10](/docs/anchors/loadout-planning-and-packing.md); documentation only, not implemented, not merged, not released):** [ADR-005](/docs/architecture/decisions/adr-005-gear-catalog-states-contributions-and-private-items.md), [ARS-001](/docs/architecture/spec/ars-001-loadout-loop-schema-and-api.md) and [ARD-001](/docs/architecture/design/ard-001-loadout-planning-and-packing.md) realize the requirements commit `956409b` (BR-033 AC-2, BR-001 AC-9, OC-002 G-6; specifier handoff `80ac96ce`).
+  - LP9: ADR-005 D-7 step 7 and the two formerly open ARS-001 review cells answer a fresh decision on another user's declined, merged or withdrawn contribution with the unknown-ID 404. It is decided at the source-404 step, so every body gets what the same request gets on an unknown ID. The same-round, erasure-evidence, approved and own-contribution 409s are unchanged, and no schema is added. Tests T-D28 to T-D31.
+  - LP10: new ADR-005 D-8. Migration 000013 gets an archive flag on `manufacture` (approved makers only), `gear_category` and `gear_top_category`, and four triggers. New admin archive routes read and write only the target row. The old delete routes for these three types stay registered and always refuse a known entry with one fixed 409. Neither route reads gear, so OC-002 G-6 holds by construction. One assignment rule, in the API and the triggers, refuses an archived maker, sub-category or top category only when a write changes that reference; a sub-category whose top category is archived counts as archived. Approve, submit, merge, replace and registrations are not assignments. The maker, top-category and category lists leave archived entries out, and single reads keep them with a read-only archive field. The down migration drops the new objects and does not refuse because of archived entries. Tests T-D32 to T-D40 and the 000013 migration tests.
+  - Superseded: the wave 6 delete behavior for makers, categories and top categories. Gear delete is unchanged. Known consequence: the deployed frontend's delete of these types gets the 409 until it adds archive (frontend follow-up, not an API merge precondition).
+  - No restore, cascade, role or access change. Migration 000013 is still not frozen. No test has been run.
 
 ## 2026-11-25
 
