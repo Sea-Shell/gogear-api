@@ -3,10 +3,14 @@ type: Log
 title: Architecture change log
 description: Chronological record of changes to the GoGear API architecture bundle.
 tags: [log]
-timestamp: 2026-12-01T00:00:00Z
+timestamp: 2026-12-02T00:00:00Z
 ---
 
 # Architecture change log
+
+## 2026-12-02
+
+- **Correction (milestone D, T-D14 copy-response callers; tests and documentation only, production code untouched; local only: not pushed, not merged, not released, not deployed, not accepted; reviewer QA `9c5a4e7b`, concern `b80fef6d`):** [ARS-001](/docs/architecture/spec/ars-001-loadout-loop-schema-and-api.md) (T-D14 row). The correction entry of 2026-12-01 below (commits `e07da82`, `6ae77a0`) and the coder result `147f8a34` said the copy response was read as each of A, B and C. It was not: the three-caller loop covered the read routes, and the single copy request sat outside it and ran as A only. `closed_id_router_test.go` now sends `POST /loadout/:loadout/copy` as each of A, B and C on their own nonempty loadouts, keeping A's case, whose items are the registrations repointed by the merge and the replace. Per caller it asserts 201, a new loadout of that caller with the requested name and as many items as the source holds, an empty `left_out`, no closed name in the response, and, on reading the copy's item list as that caller, the approved target's name on every copied item and no closed name; the test fails unless all three callers copied. A copy response that leaks a closed name, tried for all callers and for B only and for C only, fails the test (each mutation reverted). The 2026-12-01 entries are left as written; this entry supersedes their copy-response claim only. No new actors or routes were added.
 
 ## 2026-12-01
 
