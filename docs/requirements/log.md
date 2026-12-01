@@ -3,10 +3,15 @@ type: Log
 title: Requirements change log
 description: Chronological record of changes to the GoGear API requirements bundle.
 tags: [log]
-timestamp: 2026-12-01T20:01:41Z
+timestamp: 2026-12-02T00:00:00Z
 ---
 
 # Requirements change log
+
+## 2026-12-02
+
+- **Status correction (release build identity, [BR-039](/docs/requirements/requirements/br-039-health-reports-running-build-version.md) and [BR-022](/docs/requirements/requirements/br-022-merge-to-main-releases-and-deploys.md) AC-9; documentation only):** the implementation lines and index rows said the work was on branch `feat/release-build-identity`, not merged, with production evidence pending. PR #504 merged as `1d1042e` (2026-12-01) and released `v4.13.0`; [run 46764208607](https://github.com/Sea-Shell/gogear-api/actions/runs/46764208607) at that commit completed successfully, including its `build` and `deploy` jobs. No requirement text or acceptance criterion changed, and the entry of 2026-12-01 below stays as history.
+- **Implementation note (milestone D, legacy registration without gear; no requirement changed):** a registration whose gear row is missing (legacy data kept by migration 000013) is read without a `gear_catalog_state` (the field is omitted; `gear_state_reason` stays `null`), not with `""`. The decision and contract are in [ARS-001](/docs/architecture/spec/ars-001-loadout-loop-schema-and-api.md) section 3; the BR-012 owner scoping is unchanged.
 
 ## 2026-12-01
 

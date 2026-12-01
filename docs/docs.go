@@ -515,7 +515,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "List all items inside a container registered to a user",
+                "description": "List all items inside a container registered to a user. Each item is a registration, reported as in the registration list: gear_catalog_state is the gear's state for the owner, omitted for a legacy registration whose gear no longer exists.",
                 "consumes": [
                     "application/json"
                 ],
@@ -563,7 +563,7 @@ const docTemplate = `{
                                         "items": {
                                             "type": "array",
                                             "items": {
-                                                "$ref": "#/definitions/models.FullGear"
+                                                "$ref": "#/definitions/models.UserGear"
                                             }
                                         }
                                     }
@@ -3481,7 +3481,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Get user registeredgear spessific to ID. Only the owner can; anyone else gets 404, as for an unknown ID. It reports the gear's state for the owner (gear_catalog_state: approved, or private, waiting or not_approved for the owner's own gear) and gear_state_reason, the decline reason, null unless the state is not_approved.",
+                "description": "Get user registeredgear spessific to ID. Only the owner can; anyone else gets 404, as for an unknown ID. It reports the gear's state for the owner (gear_catalog_state: approved, or private, waiting or not_approved for the owner's own gear; omitted for a legacy registration whose gear no longer exists) and gear_state_reason, the decline reason, null unless the state is not_approved.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3570,7 +3570,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Get a list a users gear. Only the caller's own registrations can be listed: another user's ID is 403. Each registration reports its gear's state for the owner (gear_catalog_state: approved, or private, waiting or not_approved for the owner's own gear) and gear_state_reason, the decline reason, null unless the state is not_approved.",
+                "description": "Get a list a users gear. Only the caller's own registrations can be listed: another user's ID is 403. Each registration reports its gear's state for the owner (gear_catalog_state: approved, or private, waiting or not_approved for the owner's own gear; omitted for a legacy registration whose gear no longer exists) and gear_state_reason, the decline reason, null unless the state is not_approved.",
                 "consumes": [
                     "application/json"
                 ],
@@ -5493,7 +5493,7 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "gear_catalog_state": {
-                    "description": "The gear's state for its owner (ARS-001 section 3): \"approved\", or\n\"private\", \"waiting\" or \"not_approved\" for the owner's own gear.\nGearStateReason is the decline reason, null unless \"not_approved\".",
+                    "description": "The gear's state for its owner (ARS-001 section 3): \"approved\", or\n\"private\", \"waiting\" or \"not_approved\" for the owner's own gear. A legacy\nregistration whose gear row no longer exists (the registration is kept,\nand has no gear to have a state) leaves the field out of the response:\nomitted, never \"\" or null, so the response validates against the four\nvalues in a strict OpenAPI 2 client, which has no null (gear_id is then\n0 and the gear fields are empty). GearStateReason is the decline reason,\nnull unless \"not_approved\".",
                     "type": "string",
                     "enum": [
                         "approved",

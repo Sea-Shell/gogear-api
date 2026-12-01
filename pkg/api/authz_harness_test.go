@@ -112,6 +112,15 @@ func newAuthzEnv(t *testing.T) *authzEnv {
 }
 
 func newAuthzEnvWithAuth(t *testing.T, auth *models.Auth) *authzEnv {
+	return newAuthzEnvPrepared(t, auth, func(db *sql.DB) {
+		runMigrate(t, db)
+		seedCatalogBase(t, db)
+	})
+}
+
+// newAuthzEnvPrepared builds the environment on a database that prepare brings
+// to the state the test needs, for example an upgrade of seeded legacy data.
+func newAuthzEnvPrepared(t *testing.T, auth *models.Auth, prepare func(db *sql.DB)) *authzEnv {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
@@ -122,8 +131,7 @@ func newAuthzEnvWithAuth(t *testing.T, auth *models.Auth) *authzEnv {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { db.Close() })
-	runMigrate(t, db)
-	seedCatalogBase(t, db)
+	prepare(db)
 
 	core, logs := observer.New(zapcore.DebugLevel)
 	logger := zap.New(core).Sugar()

@@ -897,8 +897,13 @@ definitions:
       gear_catalog_state:
         description: |-
           The gear's state for its owner (ARS-001 section 3): "approved", or
-          "private", "waiting" or "not_approved" for the owner's own gear.
-          GearStateReason is the decline reason, null unless "not_approved".
+          "private", "waiting" or "not_approved" for the owner's own gear. A legacy
+          registration whose gear row no longer exists (the registration is kept,
+          and has no gear to have a state) leaves the field out of the response:
+          omitted, never "" or null, so the response validates against the four
+          values in a strict OpenAPI 2 client, which has no null (gear_id is then
+          0 and the gear fields are empty). GearStateReason is the decline reason,
+          null unless "not_approved".
         enum:
         - approved
         - private
@@ -1327,7 +1332,10 @@ paths:
     get:
       consumes:
       - application/json
-      description: List all items inside a container registered to a user
+      description: 'List all items inside a container registered to a user. Each item
+        is a registration, reported as in the registration list: gear_catalog_state
+        is the gear''s state for the owner, omitted for a legacy registration whose
+        gear no longer exists.'
       parameters:
       - default: 1
         description: Page number
@@ -1355,7 +1363,7 @@ paths:
             - properties:
                 items:
                   items:
-                    $ref: '#/definitions/models.FullGear'
+                    $ref: '#/definitions/models.UserGear'
                   type: array
               type: object
       security:
@@ -3404,8 +3412,9 @@ paths:
       description: 'Get a list a users gear. Only the caller''s own registrations
         can be listed: another user''s ID is 403. Each registration reports its gear''s
         state for the owner (gear_catalog_state: approved, or private, waiting or
-        not_approved for the owner''s own gear) and gear_state_reason, the decline
-        reason, null unless the state is not_approved.'
+        not_approved for the owner''s own gear; omitted for a legacy registration
+        whose gear no longer exists) and gear_state_reason, the decline reason, null
+        unless the state is not_approved.'
       parameters:
       - description: Unique ID of user you want to get the Gear of
         in: path
@@ -3601,8 +3610,9 @@ paths:
       description: 'Get user registeredgear spessific to ID. Only the owner can; anyone
         else gets 404, as for an unknown ID. It reports the gear''s state for the
         owner (gear_catalog_state: approved, or private, waiting or not_approved for
-        the owner''s own gear) and gear_state_reason, the decline reason, null unless
-        the state is not_approved.'
+        the owner''s own gear; omitted for a legacy registration whose gear no longer
+        exists) and gear_state_reason, the decline reason, null unless the state is
+        not_approved.'
       parameters:
       - description: Unique ID of user registered gear you want to get
         in: path

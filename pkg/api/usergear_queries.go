@@ -40,7 +40,10 @@ const userGearCapabilityJoin = `
 // userGearColumns lists the columns in the field order of models.UserGear.
 // Everything that comes from a LEFT JOIN or a nullable catalog column goes
 // through COALESCE, so a NULL never breaks a scan; the catalog weight is the
-// exception and stays NULL when it is 0 or missing (ADR-004 D-1). The link columns stay NULL
+// exception and stays NULL when it is 0 or missing (ADR-004 D-1), and so does
+// the gear's state: a legacy registration whose gear row is missing has no
+// state, and the empty string is not one of the four (ARS-001 section 3); the
+// model leaves a NULL state out of the response. The link columns stay NULL
 // when there is no link. The effective weight and its source come from the view
 // registration_effective_weight (joined as w), the only definition of them.
 const userGearColumns = `ugr.userGearRegistrationId, ugr.gearId, ugr.userId, ugr.maxContainerWeight,
@@ -53,7 +56,7 @@ const userGearColumns = `ugr.userGearRegistrationId, ugr.gearId, ugr.userId, ugr
 	COALESCE(t.topCategoryId, 0), COALESCE(t.topCategoryName, ''), COALESCE(t.topCategoryIcon, ''),
 	COALESCE(c.categoryId, 0), COALESCE(c.categoryName, ''), COALESCE(c.categoryTopCategoryId, 0),
 	ugr.measuredWeight, ugr.measuredWeightSource, w.unitWeight, COALESCE(w.weightSource, 'none'), ugr.closetCount,
-	COALESCE(g.gearCatalogState, ''), CASE WHEN g.gearCatalogState = 'not_approved' THEN g.gearStateReason END`
+	g.gearCatalogState, CASE WHEN g.gearCatalogState = 'not_approved' THEN g.gearStateReason END`
 
 // userGearCatalogJoins joins the one-to-one catalog and owner rows.
 const userGearCatalogJoins = `

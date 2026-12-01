@@ -49,9 +49,14 @@ type UserGear struct {
 	ClosetCount          int64   `json:"closet_count"`
 
 	// The gear's state for its owner (ARS-001 section 3): "approved", or
-	// "private", "waiting" or "not_approved" for the owner's own gear.
-	// GearStateReason is the decline reason, null unless "not_approved".
-	GearCatalogState string  `json:"gear_catalog_state" enums:"approved,private,waiting,not_approved"`
+	// "private", "waiting" or "not_approved" for the owner's own gear. A legacy
+	// registration whose gear row no longer exists (the registration is kept,
+	// and has no gear to have a state) leaves the field out of the response:
+	// omitted, never "" or null, so the response validates against the four
+	// values in a strict OpenAPI 2 client, which has no null (gear_id is then
+	// 0 and the gear fields are empty). GearStateReason is the decline reason,
+	// null unless "not_approved".
+	GearCatalogState *string `json:"gear_catalog_state,omitempty" enums:"approved,private,waiting,not_approved"`
 	GearStateReason  *string `json:"gear_state_reason"`
 }
 

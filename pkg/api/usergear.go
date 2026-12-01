@@ -27,7 +27,7 @@ import (
 // ListUserGear list the users registered gear
 //
 //	@Summary		List users gear
-//	@Description	Get a list a users gear. Only the caller's own registrations can be listed: another user's ID is 403. Each registration reports its gear's state for the owner (gear_catalog_state: approved, or private, waiting or not_approved for the owner's own gear) and gear_state_reason, the decline reason, null unless the state is not_approved.
+//	@Description	Get a list a users gear. Only the caller's own registrations can be listed: another user's ID is 403. Each registration reports its gear's state for the owner (gear_catalog_state: approved, or private, waiting or not_approved for the owner's own gear; omitted for a legacy registration whose gear no longer exists) and gear_state_reason, the decline reason, null unless the state is not_approved.
 //	@Security		BearerAuth
 //	@Tags			User gear
 //	@Accept			json
@@ -122,7 +122,7 @@ func ListUserGear(c *gin.Context) {
 // GetUserGear retrives the users full gear list
 //
 //	@Summary		Get user registered gear with ID
-//	@Description	Get user registeredgear spessific to ID. Only the owner can; anyone else gets 404, as for an unknown ID. It reports the gear's state for the owner (gear_catalog_state: approved, or private, waiting or not_approved for the owner's own gear) and gear_state_reason, the decline reason, null unless the state is not_approved.
+//	@Description	Get user registeredgear spessific to ID. Only the owner can; anyone else gets 404, as for an unknown ID. It reports the gear's state for the owner (gear_catalog_state: approved, or private, waiting or not_approved for the owner's own gear; omitted for a legacy registration whose gear no longer exists) and gear_state_reason, the decline reason, null unless the state is not_approved.
 //	@Security		BearerAuth
 //	@Tags			User gear
 //	@Accept			json
