@@ -1,0 +1,542 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// T-D14 (ARS-001 section 4, milestone D; OC-002 G-2 and G-4; ADR-005 D-4 and
+// D-2): a merged ID and a withdrawn ID behave as an unknown ID on every
+// ordinary route, for the contributor, another user and an admin, through
+// newRouter.
+//
+// "Every ordinary route" is the route table of newRouter itself. Each route is
+// classified below, and the classification test fails on a route that is not
+// listed and on a listed route that does not exist, so a route added later
+// cannot escape the sweep:
+//
+//   - id: the route takes a gear ID (path or body). The closed ID is sent as
+//     each of the three callers and the answer must be the answer for an ID
+//     that never existed, byte for byte, status included. The one exception
+//     is the contributor's own contribution routes on the merged ID, which are
+//     the fixed 409 of BR-034 AC-4 (compared with the same 409 for an approved
+//     contribution); on the withdrawn ID they are the unknown ID too.
+//   - maker: the route takes a maker ID. The closed contribution's pending
+//     maker was removed with it (ADR-005 D-4 step 6) and must be an unknown
+//     maker.
+//   - data: the route takes no such ID; what it returns is checked at its data
+//     boundary. No response to any caller may contain the closed gear's
+//     name or its removed maker's name, except the contributor's own list
+//     naming the merged contribution (BR-034 AC-1, by design). A route is not
+//     given a fabricated ID argument.
+//   - none: the route neither takes nor returns gear or makers; its IDs name
+//     users, loadouts, items, places, registrations or taxonomy entries. The
+//     reason is given per route.
+//
+// The code lookup (GET /code/lookup) belongs to milestone E and does not exist yet.
+
+var t14Classes = map[string]string{
+	// id: a gear ID in the path or the body.
+	"GET /api/v1/gear/:gear/get":                     "id",
+	"POST /api/v1/gear/:gear/update":                 "id",
+	"DELETE /api/v1/gear/:gear/delete":               "id",
+	"PUT /api/v1/usergear/insert":                    "id",
+	"PUT /api/v1/loadout/:loadout/item/insert":       "id",
+	"POST /api/v1/contribution/:gear/update":         "id",
+	"POST /api/v1/contribution/:gear/submit":         "id",
+	"POST /api/v1/contribution/:gear/replace":        "id",
+	"POST /api/v1/contribution/review/:gear/approve": "id",
+	"POST /api/v1/contribution/review/:gear/decline": "id",
+	"POST /api/v1/contribution/review/:gear/merge":   "id",
+	// maker: a maker ID in the path or the body.
+	"GET /api/v1/manufacture/:manufacture/get":       "maker",
+	"POST /api/v1/manufacture/:manufacture/update":   "maker",
+	"DELETE /api/v1/manufacture/:manufacture/delete": "maker",
+	"POST /api/v1/manufacture/:manufacture/archive":  "maker",
+	"PUT /api/v1/usergear/new-gear":                  "maker",
+	"PUT /api/v1/gear/insert":                        "maker",
+	// data: no such ID; checked at the data boundary.
+	"GET /api/v1/gear/list":                           "data",
+	"GET /api/v1/gear/search":                         "data",
+	"GET /api/v1/manufacture/list":                    "data",
+	"GET /api/v1/category/list":                       "data",
+	"GET /api/v1/topCategory/list":                    "data",
+	"GET /api/v1/usergear/:user/list":                 "data",
+	"GET /api/v1/usergear/registration/:usergear/get": "data",
+	"GET /api/v1/container/:container/list":           "data",
+	"GET /api/v1/loadout/list":                        "data",
+	"GET /api/v1/loadout/:loadout/get":                "data",
+	"GET /api/v1/loadout/:loadout/full":               "data",
+	"GET /api/v1/loadout/:loadout/item/list":          "data",
+	"POST /api/v1/loadout/:loadout/copy":              "data",
+	"GET /api/v1/public/loadout/:slug":                "data",
+	"GET /api/v1/public/loadout/:slug/items":          "data",
+	"GET /api/v1/contribution/list":                   "data",
+	"GET /api/v1/contribution/review/list":            "data",
+
+	// none: taxonomy entries are not gear, and no taxonomy route takes or returns gear.
+	"GET /api/v1/category/:category/get":             "none",
+	"POST /api/v1/category/:category/update":         "none",
+	"DELETE /api/v1/category/:category/delete":       "none",
+	"POST /api/v1/category/:category/archive":        "none",
+	"PUT /api/v1/category/insert":                    "none",
+	"GET /api/v1/topCategory/:topCategory/get":       "none",
+	"POST /api/v1/topCategory/:topCategory/update":   "none",
+	"DELETE /api/v1/topCategory/:topCategory/delete": "none",
+	"POST /api/v1/topCategory/:topCategory/archive":  "none",
+	"PUT /api/v1/topCategory/insert":                 "none",
+	"PUT /api/v1/manufacture/insert":                 "none", // creates an approved maker by name; names no existing ID
+	// none: registrations, closet links and loadout writes are addressed by their own IDs; the gear is
+	// whatever the registration already names, and a registration of closed gear no longer exists.
+	"POST /api/v1/usergear/registration/:usergear/update":   "none",
+	"DELETE /api/v1/usergear/registration/:usergear/delete": "none",
+	"PUT /api/v1/container/insert":                          "none",
+	"DELETE /api/v1/container/:container/delete":            "none",
+	"PUT /api/v1/loadout/insert":                            "none",
+	"POST /api/v1/loadout/:loadout/update":                  "none",
+	"DELETE /api/v1/loadout/:loadout/delete":                "none",
+	"POST /api/v1/loadout/:loadout/item/:item/update":       "none",
+	"POST /api/v1/loadout/:loadout/item/:item/tick":         "none",
+	"DELETE /api/v1/loadout/:loadout/item/:item/delete":     "none",
+	"PUT /api/v1/loadout/:loadout/place/insert":             "none", // takes a registration ID
+	"POST /api/v1/loadout/:loadout/place/order":             "none",
+	"POST /api/v1/loadout/:loadout/place/:place/update":     "none",
+	"POST /api/v1/loadout/:loadout/place/:place/close":      "none",
+	"DELETE /api/v1/loadout/:loadout/place/:place/delete":   "none",
+	// none: accounts, sign-in, health and documentation.
+	"GET /api/v1/users/list":                      "none",
+	"GET /api/v1/users/:user/get":                 "none",
+	"POST /api/v1/users/:user/update":             "none",
+	"DELETE /api/v1/users/:user/delete":           "none",
+	"POST /api/v1/users/:user/admin":              "none",
+	"POST /api/v1/users/:user/email-edited/clear": "none",
+	"PUT /api/v1/users/insert":                    "none",
+	"GET /auth/google/callback":                   "none",
+	"POST /auth/google/callback":                  "none",
+	"POST /auth/refresh":                          "none",
+	"GET /health":                                 "none",
+	"GET /swagger/*any":                           "none",
+}
+
+// t14 is the world of the sweep: A's merged and withdrawn contributions, the
+// pending makers that went with them, and a loadout for every caller.
+type t14 struct {
+	*reWorld
+	merged, withdrawn           int64 // the closed gear IDs
+	mergedMaker, withdrawnMaker int64 // their removed pending makers
+	waiting                     int64 // A's other contribution, still waiting: the source for target checks
+	approvedOwn                 int64 // A's approved contribution, for the closed-contribution 409
+	lo                          map[string]int64
+	reg                         map[string]int64 // one registration of the target per caller
+	names                       []string         // what no response may carry
+}
+
+const (
+	t14MergedName    = "t14-merged-x"
+	t14WithdrawnName = "t14-withdrawn-x"
+	t14Slug          = "t14-public"
+)
+
+func newT14(t *testing.T) *t14 {
+	t.Helper()
+	w := &t14{reWorld: newREWorld(t), lo: map[string]int64{}, reg: map[string]int64{}}
+
+	w.merged = w.contributeBy("A", t14MergedName)
+	w.withdrawn = w.contributeBy("A", t14WithdrawnName)
+	w.waiting = w.contributeBy("A", "t14-waiting-y")
+	w.approvedOwn = w.contributeBy("A", "t14-approved-z")
+	w.must(w.review("D", "approve", w.approvedOwn, nil), http.StatusOK)
+	for _, g := range []int64{w.merged, w.withdrawn} {
+		var maker int64
+		if err := w.db.QueryRow(`SELECT gearManufactureId FROM gear WHERE gearId = ?`, g).Scan(&maker); err != nil {
+			t.Fatal(err)
+		}
+		if g == w.merged {
+			w.mergedMaker = maker
+		} else {
+			w.withdrawnMaker = maker
+		}
+	}
+
+	// A's loadout is public and holds an item of each contribution's registration.
+	for _, who := range []string{"A", "B", "C"} {
+		public := 0
+		slug := any(nil)
+		if who == "A" {
+			public, slug = 1, t14Slug
+		}
+		w.exec(`INSERT INTO loadouts (userId, loadoutName, loadoutDescription, loadoutIsPublic, loadoutSlug) VALUES (?, ?, '', ?, ?)`, w.id[who], "t14-"+who, public, slug)
+		w.lo[who] = w.lastID("loadouts", "loadoutId")
+	}
+	for _, g := range []int64{w.merged, w.withdrawn} {
+		var reg int64
+		if err := w.db.QueryRow(`SELECT userGearRegistrationId FROM user_gear_registrations WHERE gearId = ?`, g).Scan(&reg); err != nil {
+			t.Fatal(err)
+		}
+		w.must(w.req("A", http.MethodPut, fmt.Sprintf("/api/v1/loadout/%d/item/insert", w.lo["A"]), map[string]any{"usergear_registration_id": reg}), http.StatusCreated)
+	}
+
+	// The two closures, by the real routes.
+	w.must(w.review("D", "merge", w.merged, map[string]any{"gear_id": w.target}), http.StatusOK)
+	w.must(w.contrib("A", w.withdrawn, "replace", map[string]any{"gear_id": w.target}), http.StatusOK)
+	for _, g := range []int64{w.merged, w.withdrawn} {
+		if w.count(`gear WHERE gearId = ?`, g) != 0 || w.count(`gear_contribution_closures WHERE sourceGearId = ?`, g) != 1 {
+			t.Fatalf("fixture: gear %d must be a closure and no gear row", g)
+		}
+	}
+	for _, m := range []int64{w.mergedMaker, w.withdrawnMaker} {
+		if w.count(`manufacture WHERE manufactureId = ?`, m) != 0 {
+			t.Fatalf("fixture: the unused pending maker %d must go with its closed contribution (ADR-005 D-4 step 6)", m)
+		}
+	}
+	if w.count(`gear_contribution_closures WHERE outcome = 'merged'`) != 1 || w.count(`gear_contribution_closures WHERE outcome = 'withdrawn'`) != 1 {
+		t.Fatal("fixture: want one merged and one withdrawn closure")
+	}
+
+	// Every caller has a registration of the target, so every list has something to show.
+	for _, who := range []string{"A", "B", "C"} {
+		if who != "A" { // A's registrations were repointed to the target by the closures
+			w.must(w.req(who, http.MethodPut, "/api/v1/usergear/insert", map[string]any{"usergear_gear_id": w.target}), http.StatusOK)
+		}
+		var reg int64
+		if err := w.db.QueryRow(`SELECT MAX(userGearRegistrationId) FROM user_gear_registrations WHERE userId = ?`, w.id[who]).Scan(&reg); err != nil {
+			t.Fatal(err)
+		}
+		w.reg[who] = reg
+	}
+	w.names = []string{t14MergedName, t14WithdrawnName, "Mx" + t14MergedName, "Mx" + t14WithdrawnName}
+	return w
+}
+
+// route builds the method and path of a route key, naming each placeholder's value.
+func t14Route(route string, subs ...any) (method, path string) {
+	method, path, _ = strings.Cut(route, " ")
+	for i := 0; i+1 < len(subs); i += 2 {
+		path = strings.Replace(path, subs[i].(string), fmt.Sprint(subs[i+1]), 1)
+	}
+	return method, path
+}
+
+func (w *t14) send(who, route string, body any, subs ...any) *httptest.ResponseRecorder {
+	w.t.Helper()
+	method, path := t14Route(route, subs...)
+	return w.req(who, method, path, body)
+}
+
+// The classification covers exactly the routes newRouter registers.
+func TestNewRouter_T_D14_EveryRouteIsClassified(t *testing.T) {
+	w := newREWorld(t)
+	registered := map[string]bool{}
+	for _, r := range w.router.Routes() {
+		key := r.Method + " " + r.Path
+		registered[key] = true
+		if _, ok := t14Classes[key]; !ok {
+			t.Errorf("route %q is not classified in t14Classes: decide whether it takes or returns gear or makers and add it to the closed-ID sweep", key)
+		}
+	}
+	var stale []string
+	for key := range t14Classes {
+		if !registered[key] {
+			stale = append(stale, key)
+		}
+	}
+	sort.Strings(stale)
+	if len(stale) > 0 {
+		t.Errorf("t14Classes lists routes newRouter does not register: %v", stale)
+	}
+}
+
+// id and maker routes: the closed ID answers as an unknown ID.
+func TestNewRouter_T_D14_ClosedIDsAnswerLikeAnUnknownIDOnEveryIDRoute(t *testing.T) {
+	w := newT14(t)
+	const unknown = 987654
+	type spec struct {
+		route string
+		build func(who string, id int64) (body any, subs []any)
+	}
+	own := func(who string) []any { return []any{":loadout", w.lo[who]} }
+	gearPath := func(id int64) []any { return []any{":gear", id} }
+	idSpecs := []spec{
+		{"GET /api/v1/gear/:gear/get", func(who string, id int64) (any, []any) { return nil, gearPath(id) }},
+		{"POST /api/v1/gear/:gear/update", func(who string, id int64) (any, []any) { return map[string]any{"gear_name": "t14-x"}, gearPath(id) }},
+		{"DELETE /api/v1/gear/:gear/delete", func(who string, id int64) (any, []any) { return nil, gearPath(id) }},
+		{"PUT /api/v1/usergear/insert", func(who string, id int64) (any, []any) { return map[string]any{"usergear_gear_id": id}, nil }},
+		{"PUT /api/v1/loadout/:loadout/item/insert", func(who string, id int64) (any, []any) { return map[string]any{"gear_id": id}, own(who) }},
+		{"POST /api/v1/contribution/:gear/update", func(who string, id int64) (any, []any) { return map[string]any{"gear_name": "t14-x"}, gearPath(id) }},
+		{"POST /api/v1/contribution/:gear/submit", func(who string, id int64) (any, []any) { return nil, gearPath(id) }},
+		{"POST /api/v1/contribution/:gear/replace", func(who string, id int64) (any, []any) { return map[string]any{"gear_id": w.target}, gearPath(id) }},
+		{"POST /api/v1/contribution/review/:gear/approve", func(who string, id int64) (any, []any) { return nil, gearPath(id) }},
+		{"POST /api/v1/contribution/review/:gear/decline", func(who string, id int64) (any, []any) { return map[string]any{"reason": "t14"}, gearPath(id) }},
+		{"POST /api/v1/contribution/review/:gear/merge", func(who string, id int64) (any, []any) { return map[string]any{"gear_id": w.target}, gearPath(id) }},
+		// The closed ID as the target of a replace of A's waiting contribution, and of an admin's merge of it.
+		{"POST /api/v1/contribution/:gear/replace", func(who string, id int64) (any, []any) { return map[string]any{"gear_id": id}, gearPath(w.waiting) }},
+		{"POST /api/v1/contribution/review/:gear/merge", func(who string, id int64) (any, []any) { return map[string]any{"gear_id": id}, gearPath(w.waiting) }},
+	}
+	makerSpecs := []spec{
+		{"GET /api/v1/manufacture/:manufacture/get", func(who string, id int64) (any, []any) { return nil, []any{":manufacture", id} }},
+		{"POST /api/v1/manufacture/:manufacture/update", func(who string, id int64) (any, []any) {
+			return map[string]any{"manufacture_name": "t14-x"}, []any{":manufacture", id}
+		}},
+		{"DELETE /api/v1/manufacture/:manufacture/delete", func(who string, id int64) (any, []any) { return nil, []any{":manufacture", id} }},
+		{"POST /api/v1/manufacture/:manufacture/archive", func(who string, id int64) (any, []any) { return nil, []any{":manufacture", id} }},
+		{"PUT /api/v1/usergear/new-gear", func(who string, id int64) (any, []any) {
+			return map[string]any{"gear_name": "t14-new", "manufacture_id": id, "gear_category_id": 1, "catalog_state": "private"}, nil
+		}},
+		{"PUT /api/v1/gear/insert", func(who string, id int64) (any, []any) {
+			return map[string]any{"gear_top_category_id": 1, "gear_category_id": 1, "gear_manufacture_id": id, "gear_name": "t14-new"}, nil
+		}},
+	}
+
+	// The fixed 409 of a closed contribution, from an approved one, for the contributor's own routes on the merged ID.
+	closed409 := map[string]string{}
+	for _, op := range []string{"update", "submit", "replace"} {
+		r := w.send("A", "POST /api/v1/contribution/:gear/"+op, w.contribBody(op), ":gear", w.approvedOwn)
+		if r.Code != http.StatusConflict {
+			t.Fatalf("fixture: A's %s of an approved contribution = %d %s, want 409", op, r.Code, r.Body.String())
+		}
+		closed409[op] = r.Body.String()
+	}
+
+	exercised := map[string]bool{}
+	before := w.dump()
+	check := func(what string, who string, s spec, id int64, want func(sp spec) (code int, body string, ok bool)) {
+		t.Helper()
+		exercised[s.route] = true
+		body, subs := s.build(who, id)
+		got := w.send(who, s.route, body, subs...)
+		ubody, usubs := s.build(who, unknown)
+		ref := w.send(who, s.route, ubody, usubs...)
+		if want != nil {
+			if code, b, ok := want(s); ok {
+				if got.Code != code || got.Body.String() != b {
+					t.Errorf("%s as %s = %d %s, want %d %s", what, who, got.Code, got.Body.String(), code, b)
+				}
+				return
+			}
+		}
+		if got.Code != ref.Code || echoedID(got.Body.String()) != echoedID(ref.Body.String()) {
+			t.Errorf("%s as %s = %d %s, want the answer for an unknown ID: %d %s", what, who, got.Code, got.Body.String(), ref.Code, ref.Body.String())
+		}
+	}
+
+	for _, who := range []string{"A", "B", "C"} {
+		for _, s := range idSpecs {
+			for outcome, id := range map[string]int64{"merged": w.merged, "withdrawn": w.withdrawn} {
+				what := fmt.Sprintf("%s on the %s ID", s.route, outcome)
+				var want func(spec) (int, string, bool)
+				// The contributor's own edit, send and replace of the merged contribution: the fixed 409
+				// (BR-034 AC-4), only where the closed ID is the contribution itself, not a target.
+				if who == "A" && outcome == "merged" && strings.HasPrefix(s.route, "POST /api/v1/contribution/:gear/") && !strings.Contains(s.route, "review") {
+					_, subs := s.build(who, id)
+					if subs[1] == id {
+						op := strings.TrimPrefix(s.route, "POST /api/v1/contribution/:gear/")
+						want = func(spec) (int, string, bool) { return http.StatusConflict, closed409[op], true }
+					}
+				}
+				check(what, who, s, id, want)
+			}
+		}
+		for _, s := range makerSpecs {
+			for outcome, id := range map[string]int64{"merged": w.mergedMaker, "withdrawn": w.withdrawnMaker} {
+				check(fmt.Sprintf("%s on the %s contribution's removed maker", s.route, outcome), who, s, id, nil)
+			}
+		}
+	}
+	w.expectUnchanged("the closed-ID sweep", before)
+
+	for route, class := range t14Classes {
+		if (class == "id" || class == "maker") && !exercised[route] {
+			t.Errorf("route %s is classified %s and was not swept", route, class)
+		}
+	}
+}
+
+// data routes: no response carries the closed gear's name or its removed maker's name.
+func TestNewRouter_T_D14_NoDataRouteCarriesAClosedContribution(t *testing.T) {
+	w := newT14(t)
+	exercised := map[string]bool{}
+	// contributorList is the one place a closed name is by design: the contributor's own list of a merged contribution.
+	allowedFor := func(who, route string) []string {
+		if who == "A" && route == "GET /api/v1/contribution/list" {
+			return []string{t14MergedName}
+		}
+		return nil
+	}
+	sweep := func(who, route string, subs ...any) {
+		t.Helper()
+		exercised[route] = true
+		method, path := t14Route(route, subs...)
+		switch route {
+		case "GET /api/v1/gear/list", "GET /api/v1/manufacture/list", "GET /api/v1/category/list", "GET /api/v1/topCategory/list":
+			path += "?limit=100"
+		case "GET /api/v1/gear/search":
+			path += "?limit=100&searchType=contains&searchString=t14"
+		}
+		r := w.req(who, method, path, nil)
+		if r.Code >= 500 || (r.Code >= 400 && who != "" && route != "GET /api/v1/contribution/review/list") {
+			t.Errorf("%s as %s = %d %s", route, who, r.Code, r.Body.String())
+		}
+		body := r.Body.String()
+		for _, name := range w.names {
+			if strings.Contains(body, name) && !containsString(allowedFor(who, route), name) {
+				t.Errorf("%s as %s carries the closed contribution's %q: %s", route, who, name, body)
+			}
+		}
+		if who == "A" && route == "GET /api/v1/contribution/list" {
+			if !strings.Contains(body, t14MergedName) || strings.Contains(body, t14WithdrawnName) {
+				t.Errorf("A's contribution list = %s, want the merged contribution listed and the withdrawn one not (BR-034 AC-1)", body)
+			}
+		}
+	}
+
+	for _, who := range []string{"A", "B", "C"} {
+		for _, route := range []string{"GET /api/v1/gear/list", "GET /api/v1/gear/search", "GET /api/v1/manufacture/list", "GET /api/v1/category/list",
+			"GET /api/v1/topCategory/list", "GET /api/v1/loadout/list", "GET /api/v1/contribution/list", "GET /api/v1/contribution/review/list"} {
+			sweep(who, route)
+		}
+		sweep(who, "GET /api/v1/usergear/:user/list", ":user", w.id[who])
+		sweep(who, "GET /api/v1/usergear/registration/:usergear/get", ":usergear", w.reg[who])
+		sweep(who, "GET /api/v1/container/:container/list", ":container", w.reg[who])
+		sweep(who, "GET /api/v1/loadout/:loadout/get", ":loadout", w.lo[who])
+		sweep(who, "GET /api/v1/loadout/:loadout/full", ":loadout", w.lo[who])
+		sweep(who, "GET /api/v1/loadout/:loadout/item/list", ":loadout", w.lo[who])
+	}
+	// The public routes, anonymously and as every caller.
+	for _, who := range []string{"", "A", "B", "C"} {
+		sweep(who, "GET /api/v1/public/loadout/:slug", ":slug", t14Slug)
+		sweep(who, "GET /api/v1/public/loadout/:slug/items", ":slug", t14Slug)
+	}
+	// A copy of A's loadout names what it leaves out, which is nothing: every item follows the target.
+	copyRec := w.send("A", "POST /api/v1/loadout/:loadout/copy", map[string]any{"loadout_name": "t14-copy", "copy_places": true, "copy_notes_and_goal": true}, ":loadout", w.lo["A"])
+	exercised["POST /api/v1/loadout/:loadout/copy"] = true
+	w.must(copyRec, http.StatusCreated)
+	for _, name := range w.names {
+		if strings.Contains(copyRec.Body.String(), name) {
+			t.Errorf("the copy of A's loadout carries the closed contribution's %q: %s", name, copyRec.Body.String())
+		}
+	}
+	if !strings.Contains(copyRec.Body.String(), `"left_out":[]`) && !strings.Contains(strings.ReplaceAll(copyRec.Body.String(), " ", ""), `"left_out":[]`) {
+		t.Errorf("the copy of A's loadout leaves out %s, want nothing: every item follows the target", copyRec.Body.String())
+	}
+
+	// The data the sweep reads is not empty: the public list shows A's two items under the target's name.
+	pub := w.req("", http.MethodGet, "/api/v1/public/loadout/"+t14Slug+"/items", nil)
+	if n := strings.Count(pub.Body.String(), "re-approved"); n != 2 {
+		t.Errorf("the public items name the target %d times, want 2: %s", n, pub.Body.String())
+	}
+
+	for route, class := range t14Classes {
+		if class == "data" && !exercised[route] {
+			t.Errorf("route %s is classified data and was not swept", route)
+		}
+	}
+}
+
+// echoedID masks the one field that repeats the ID the caller sent (the maker
+// read answers {"error":"No results","gearId":"<the requested ID>"}): it is
+// the caller's own input, so it differs between any two requests.
+var echoedIDField = regexp.MustCompile(`"gearId":\s*"[0-9]+"`)
+
+func echoedID(body string) string {
+	return echoedIDField.ReplaceAllString(body, `"gearId":"<requested>"`)
+}
+
+func containsString(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// The approved public name, through newRouter: after a merge or a replace, an
+// item of the owner's public loadout is listed under the approved gear's name,
+// never under the name of the contribution it was made for, whether the item
+// follows a registration or is the snapshot of a deleted one (ADR-005 D-2 and
+// D-4 step 5; OC-002 G-4 and G-5). The owner keeps reading their own snapshot
+// (BR-030 AC-1). One request chain: contribute, register again, put both in the
+// public loadout, delete one registration, close the contribution, read.
+func TestNewRouter_PublicItemNameAfterAMergeOrReplaceIsTheApprovedName(t *testing.T) {
+	for _, outcome := range []string{"merged", "withdrawn"} {
+		t.Run(outcome, func(t *testing.T) {
+			w := newREWorld(t)
+			name := "mx-pub-" + outcome
+			x, reg := w.contribute(name)
+			w.must(w.req("A", http.MethodPut, "/api/v1/usergear/insert", map[string]any{"usergear_gear_id": x}), http.StatusOK)
+			second := w.lastID("user_gear_registrations", "userGearRegistrationId")
+			if second == reg {
+				t.Fatal("fixture: the second registration of the same gear was not created")
+			}
+			w.exec(`INSERT INTO loadouts (userId, loadoutName, loadoutDescription, loadoutIsPublic, loadoutSlug) VALUES (?, 'pub', '', 1, 'mx-pub')`, w.id["A"])
+			lo := w.lastID("loadouts", "loadoutId")
+			itemsPath := fmt.Sprintf("/api/v1/loadout/%d/item/insert", lo)
+			w.must(w.req("A", http.MethodPut, itemsPath, map[string]any{"usergear_registration_id": reg}), http.StatusCreated)
+			w.must(w.req("A", http.MethodPut, itemsPath, map[string]any{"usergear_registration_id": second}), http.StatusCreated)
+			// The second registration is deleted: its item keeps a snapshot that names the contribution.
+			w.must(w.req("A", http.MethodDelete, fmt.Sprintf("/api/v1/usergear/registration/%d/delete", second), nil), http.StatusOK)
+
+			publicNames := func() []string {
+				var items []struct {
+					Name string `json:"gear_name"`
+				}
+				rec := w.must(w.req("", http.MethodGet, "/api/v1/public/loadout/mx-pub/items", nil), http.StatusOK)
+				if err := json.Unmarshal(rec.Body.Bytes(), &items); err != nil {
+					t.Fatalf("public items = %s (%v)", rec.Body.String(), err)
+				}
+				var out []string
+				for _, it := range items {
+					out = append(out, it.Name)
+				}
+				return out
+			}
+			ownerNames := func() []string {
+				var items []struct {
+					Name string `json:"gear_name"`
+				}
+				rec := w.must(w.req("A", http.MethodGet, fmt.Sprintf("/api/v1/loadout/%d/item/list", lo), nil), http.StatusOK)
+				if err := json.Unmarshal(rec.Body.Bytes(), &items); err != nil {
+					t.Fatalf("owner items = %s (%v)", rec.Body.String(), err)
+				}
+				var out []string
+				for _, it := range items {
+					out = append(out, it.Name)
+				}
+				return out
+			}
+			if got := publicNames(); len(got) != 0 {
+				t.Fatalf("before the close, the public list shows %v, want nothing (hidden gear)", got)
+			}
+			if got := ownerNames(); len(got) != 2 || got[0] != name || got[1] != name {
+				t.Fatalf("before the close, the owner reads %v, want the contribution's name twice", got)
+			}
+
+			if outcome == "merged" {
+				w.must(w.review("D", "merge", x, map[string]any{"gear_id": w.target}), http.StatusOK)
+			} else {
+				w.must(w.contrib("A", x, "replace", map[string]any{"gear_id": w.target}), http.StatusOK)
+			}
+
+			got := publicNames()
+			if len(got) != 2 || got[0] != "re-approved" || got[1] != "re-approved" {
+				t.Errorf("after the close, the public list shows %v, want the approved gear's name twice and never %q", got, name)
+			}
+			rec := w.req("", http.MethodGet, "/api/v1/public/loadout/mx-pub/items", nil)
+			if strings.Contains(rec.Body.String(), name) {
+				t.Errorf("the public list carries the contribution's name: %s", rec.Body.String())
+			}
+			// The owner's own record: the live item follows the target, the snapshot keeps its name.
+			owner := ownerNames()
+			sort.Strings(owner)
+			if len(owner) != 2 || owner[0] != name || owner[1] != "re-approved" {
+				t.Errorf("after the close, the owner reads %v, want the snapshot %q and the approved gear's name", owner, name)
+			}
+		})
+	}
+}

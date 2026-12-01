@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	sqlite3 "github.com/mattn/go-sqlite3"
 	zap "go.uber.org/zap"
 	zapcore "go.uber.org/zap/zapcore"
+	observer "go.uber.org/zap/zaptest/observer"
 )
 
 // Review decisions against erasure, through the production router.
@@ -81,7 +83,25 @@ func (d *pausingDriver) Open(dsn string) (driver.Conn, error) {
 
 const pausingDriverName = "sqlite3_review_erasure_pause"
 
-func init() { sql.Register(pausingDriverName, &pausingDriver{}) }
+// reReadHook, when set, is told every table and column a statement reads at
+// the moment the statement is prepared (SQLite's authorizer). The archive
+// tests use it to prove which tables a route reads and to land a competing
+// request at an exact point of another request, without a timing loop.
+var reReadHook atomic.Pointer[func(table, column string)]
+
+func init() {
+	sql.Register(pausingDriverName, &pausingDriver{inner: sqlite3.SQLiteDriver{ConnectHook: func(c *sqlite3.SQLiteConn) error {
+		c.RegisterAuthorizer(func(op int, arg1, arg2, _ string) int {
+			if op == sqlite3.SQLITE_READ {
+				if h := reReadHook.Load(); h != nil {
+					(*h)(arg1, arg2)
+				}
+			}
+			return sqlite3.SQLITE_OK
+		})
+		return nil
+	}}})
+}
 
 // reWorld is one newRouter on one file database, with the people of the story:
 // A contributes, C, D and E are admins (C holds the decision in flight, D is
@@ -91,6 +111,7 @@ type reWorld struct {
 	db     *sql.DB
 	router *gin.Engine
 	cfg    *models.Config
+	logs   *observer.ObservedLogs // everything newRouter's handlers logged
 	tok    map[string]string
 	id     map[string]int64
 	target int64 // approved gear a contribution is merged or replaced into (SQL fixture)
@@ -113,8 +134,9 @@ func newREWorld(t *testing.T) *reWorld {
 			GoogleClientID: "cid", GoogleRedirectURL: "https://api.example.com/cb",
 		},
 	}
-	w := &reWorld{t: t, db: db, cfg: cfg, tok: map[string]string{}, id: map[string]int64{}}
-	w.router = newRouter(cfg, db, zap.New(zapcore.NewNopCore()).Sugar())
+	core, logs := observer.New(zapcore.DebugLevel)
+	w := &reWorld{t: t, db: db, cfg: cfg, logs: logs, tok: map[string]string{}, id: map[string]int64{}}
+	w.router = newRouter(cfg, db, zap.New(core).Sugar())
 
 	// Fixtures written by SQL: the catalog rows every gear refers to, the users,
 	// and one approved gear for merge and replace to name. Everything else is a request.
@@ -386,6 +408,11 @@ func TestNewRouter_ReviewInFlightAndFreshOnTheSameErasedContribution(t *testing.
 	cases := []tc{
 		{"T-D7 erased while waiting: the round was alive", "approve", nil,
 			func(w *reWorld, x, reg int64) { w.deleteAccountOfA() }, http.StatusNotFound},
+		{"T-D21 an edit by the contributor, then the account deleted", "approve", nil,
+			func(w *reWorld, x, reg int64) {
+				w.must(w.do(context.Background(), http.MethodPost, fmt.Sprintf("/api/v1/contribution/%d/update", x), "A", map[string]any{"gear_name": "re-x-edited"}), http.StatusOK)
+				w.deleteAccountOfA()
+			}, http.StatusNotFound},
 		{"T-D17 declined by another admin, then the account deleted", "approve", nil,
 			func(w *reWorld, x, reg int64) {
 				w.must(w.review("D", "decline", x, map[string]any{"reason": "no"}), http.StatusOK)
