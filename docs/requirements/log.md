@@ -3,10 +3,16 @@ type: Log
 title: Requirements change log
 description: Chronological record of changes to the GoGear API requirements bundle.
 tags: [log]
-timestamp: 2026-11-25T00:00:00Z
+timestamp: 2026-12-01T00:00:00Z
 ---
 
 # Requirements change log
+
+## 2026-12-01
+
+- **Implementation status (release build identity, branch `feat/release-build-identity`; not merged, released or deployed):** [BR-039](/docs/requirements/requirements/br-039-health-reports-running-build-version.md) and [BR-022](/docs/requirements/requirements/br-022-merge-to-main-releases-and-deploys.md) AC-9 now have implementation lines, and the index rows and the release-build-identity summary say so. No requirement text or acceptance criterion changed. The design is [ARD-002](/docs/architecture/design/ard-002-release-build-identity.md). The production evidence and independent review remain pending. The evidence statement is bounded as the architect decided: a passing run shows the clean tagged workspace (before and after the build), the exact registry digest serving the release version, and that digest deployed; it does not independently attest the image's source (ARD-002, "The claim"). The registry tags are the baseline ones. After independent review the deploy job also validates the tag and digest it receives before any deploy action, and a run on `main` or `master` fails, with build and deploy not run, if the release step reports no exact `true` or `false` decision (ARD-002); the requirement text is unchanged.
+
+- **Creation and amendment (release build identity):** [BR-039](/docs/requirements/requirements/br-039-health-reports-running-build-version.md) adds the running build's version to `/health`, preserving the existing health behavior and Swagger's API contract version. [BR-022](/docs/requirements/requirements/br-022-merge-to-main-releases-and-deploys.md) gains AC-9, which checks the source selected by the release tag and verifies the version served by the pushed digest before deploying that same digest. Missing or failed verification blocks deploy. The [index](/docs/requirements/index.md) records the change and its evidence boundary. Earlier release evidence remains historical; implementation and independent verification of this change are pending.
 
 ## 2026-11-25
 

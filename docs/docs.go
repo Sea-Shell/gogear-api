@@ -3402,7 +3402,7 @@ const docTemplate = `{
         },
         "/health": {
             "get": {
-                "description": "Get health status of application",
+                "description": "Get health status of application and the version of the running build. version is the release tag embedded in the image, or \"dev\" for a development build.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3779,6 +3779,10 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "updated": {
+                    "type": "string"
+                },
+                "version": {
+                    "description": "Version is the running build's release tag, or \"dev\" (BR-039).",
                     "type": "string"
                 }
             }
