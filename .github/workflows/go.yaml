@@ -45,6 +45,13 @@ jobs:
       - name: Test deploy verification script
         run: bash .github/scripts/verify-deployed-pod_test.sh
 
+      # Tests of the release source and image checks (BR-022 AC-9, ARD-002):
+      # real Git repositories, and a stub docker and curl. Need bash, git, jq.
+      - name: Test release source and image verification scripts
+        run: |
+          bash .github/scripts/verify-release-source_test.sh
+          bash .github/scripts/verify-release-image_test.sh
+
       - name: Verify modules
         run: go mod verify
 
