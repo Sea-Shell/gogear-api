@@ -3,10 +3,14 @@ type: Log
 title: Requirements change log
 description: Chronological record of changes to the GoGear API requirements bundle.
 tags: [log]
-timestamp: 2026-11-24T00:00:00Z
+timestamp: 2026-12-01T20:01:41Z
 ---
 
 # Requirements change log
+
+## 2026-12-01
+
+- **Amendment (milestone D, owner decisions [LP9 and LP10](/docs/anchors/loadout-planning-and-packing.md)):** [BR-033 AC-2](/docs/requirements/requirements/br-033-admins-decide-catalog-contributions.md) gives a fresh admin decision on another user's declined, merged or withdrawn contribution the ordinary unknown-ID 404, without changing the eligible race-loser 409. [BR-002 AC-4](/docs/requirements/requirements/br-002-catalog-contributions-require-admin-approval.md) points to that limited review scope. [BR-001 AC-9](/docs/requirements/requirements/br-001-catalog-changes-admin-only.md) replaces deletion of shared makers, categories and top categories with archiving: keep existing references and remove the entry from new selections. [OC-002](/docs/requirements/obligation-contracts/oc-002-visibility-of-unapproved-contributions.md) points to the review rule and requires the same archive outcome with or without hidden references (G-6). [BR-037](/docs/requirements/requirements/br-037-private-items.md) links to the archive rule without changing private-item access. The [index](/docs/requirements/index.md) records the decisions and the superseded portion of wave 6. Updated requirements and verification criteria only; no architecture or runtime evidence.
 
 ## 2026-11-24
 

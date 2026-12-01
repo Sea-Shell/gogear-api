@@ -3,7 +3,7 @@ type: Behavioral Requirement
 title: BR-002 Catalog contributions require admin approval, and the contributor can use them at once
 description: Planned, not implemented. A non-admin's new gear never becomes visible to other users before an admin approves it, but the contributor can use it at once in their closet and loadouts, marked as waiting.
 tags: [catalog, admin-approval, catalog-contributions, planned, security-remediation, loadout-planning]
-timestamp: 2026-11-22T00:00:00Z
+timestamp: 2026-12-01T20:01:41Z
 ---
 
 # BR-002 — Catalog contributions require admin approval, and the contributor can use them at once
@@ -23,7 +23,7 @@ The owner has decided that contributions require admin approval (D1) and what pr
 - AC-1: A non-admin contribution never appears in, or changes, catalog data that other users read before an admin has approved it.
 - AC-2: Until this feature is implemented, [BR-001](/docs/requirements/requirements/br-001-catalog-changes-admin-only.md) applies without exception. No partial contribution path is exposed to non-admins.
 - AC-3: From the moment it is submitted, the contributor can use their unapproved contribution like catalog gear: register it (more than once), use its registrations in loadouts and as bags if its gear is container-capable, set measured weights and codes, and look it up by its product code. Wherever the API reports it to the contributor, it reports its state ("waiting", or "not approved" with the reason).
-- AC-4: To every other user, an unapproved contribution and its new maker behave exactly as if they did not exist, in every operation ([OC-002](/docs/requirements/obligation-contracts/oc-002-visibility-of-unapproved-contributions.md)).
+- AC-4: To every other user, an unapproved contribution and its new maker behave exactly as if they did not exist, in every operation ([OC-002](/docs/requirements/obligation-contracts/oc-002-visibility-of-unapproved-contributions.md)). The only exception is the limited admin review scope and outcomes defined in [BR-033](/docs/requirements/requirements/br-033-admins-decide-catalog-contributions.md).
 - AC-5: A contribution adds new gear, with a new maker if needed. Proposing changes to existing catalog records is not part of this feature; non-admins still cannot change or delete them (BR-001).
 - AC-6 (added 2026-11-22, LP8): A private item that its owner sends to the catalog is a contribution from that moment, with AC-1 to AC-5 applying to it. Before that, it is not a contribution and not catalog data (BR-037).
 

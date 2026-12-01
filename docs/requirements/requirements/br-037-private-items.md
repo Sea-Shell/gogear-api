@@ -3,7 +3,7 @@ type: Behavioral Requirement
 title: BR-037 Users can add private items that only they see, and send them to the catalog later
 description: Any user can add gear only for themselves (a private item, with a new maker if needed) together with a closet registration of it; only the owner sees and uses it, it never reaches the admin queue or public views, and sending it to the catalog turns it into a waiting contribution without changing the owner's closet or loadouts.
 tags: [catalog, private-items, catalog-contributions, inventory, loadout-planning]
-timestamp: 2026-11-22T00:00:00Z
+timestamp: 2026-12-01T20:01:41Z
 ---
 
 # BR-037 — Users can add private items that only they see, and send them to the catalog later
@@ -43,5 +43,6 @@ As A, add private item P with a new maker M and 120 g "I weighed it": P, M and o
 ## Related
 
 - [OC-002 Visibility of gear outside the shared catalog](/docs/requirements/obligation-contracts/oc-002-visibility-of-unapproved-contributions.md)
+- [BR-001 Catalog changes are admin-only](/docs/requirements/requirements/br-001-catalog-changes-admin-only.md) AC-9 — a private item's existing reference to a shared maker or category is kept when the shared entry is archived; OC-002 G-6 covers non-disclosure during archiving.
 - [BR-032 Users contribute new gear to the catalog, and it is in their closet at once](/docs/requirements/requirements/br-032-users-contribute-new-gear-to-the-catalog.md)
 - [BR-016 Public loadouts are readable by slug without signing in; private ones are not](/docs/requirements/requirements/br-016-public-loadouts-by-slug.md)

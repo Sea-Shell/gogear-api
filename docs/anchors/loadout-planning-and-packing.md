@@ -1,9 +1,9 @@
 ---
 type: Anchor
 title: Loadout planning and packing decisions
-description: Product-owner decisions of 2026-11-22 for the API support behind the reworked frontend's Pick, Sort, Pack loadout loop - yes to the API work, shared catalog with contributor-first use, private items for everyone (LP8, replaces LP2's no-private-items rule), at-the-door as a per-loadout place, copying loadouts, barcode and QR scanning, the same item more than once in a loadout with a closet count, and codes unique per user - plus a designer choice open to owner change (DC-1) and the owner-accepted merge rule (DC-2).
+description: Product-owner decisions for the Pick, Sort, Pack API, including trip planning, private gear, contribution review, and retiring shared makers and categories without exposing private gear.
 tags: [loadouts, packing, weight, catalog-contributions, barcode, product-decision]
-timestamp: 2026-11-22T00:00:00Z
+timestamp: 2026-12-01T20:01:41Z
 ---
 
 # Loadout planning and packing decisions
@@ -69,6 +69,18 @@ Owner's words, choosing option 1 ("private items for everyone; can be sent to th
 - Shared and public loadouts leave out private items, in the same way as contributions that are not approved yet.
 
 **Note, not a requirement:** the owner sees the sharing experience as "a simple question to answer" when a loadout is shared, for example whether to send its private items to the catalog first. That is future frontend design work. No API requirement for a share-time prompt follows from it now.
+
+### LP9 — A fresh review decision does not reveal another user's past contribution (2026-12-01)
+
+If an admin makes a fresh decision on another user's contribution that is still declined, merged or withdrawn, the request returns the same 404 as an unknown ID. If that very request had already found the contribution waiting and lost the decision for that review round, it still gets 409 when otherwise eligible. This does not change the contributor's own outcomes, reveal private gear, or let admins review anything outside their existing scope.
+
+**Acceptance source:** General records the owner's “yes” to this recommendation in Loom Action `c11ec870-d760-4e2d-8ac2-16ff5c5427f4`, result `f30a536c-66c9-4a82-8acf-9a9886a369d4` (question `26789a61-9c1a-4632-b39f-2d42344d9c7a`). See [BR-033 AC-2](/docs/requirements/requirements/br-033-admins-decide-catalog-contributions.md) and [OC-002](/docs/requirements/obligation-contracts/oc-002-visibility-of-unapproved-contributions.md).
+
+### LP10 — Archive shared makers, categories and top categories instead of deleting them (2026-12-01)
+
+Admins can retire a shared maker, category or top category from new selections without deleting it or breaking any gear that already refers to it. The outcome is the same whether or not hidden gear refers to the entry. For example, archiving a maker succeeds the same way when its only reference is someone else's private item as when no gear uses it. The private item keeps its maker and stays private. This is not a change to catalog gear deletion or a grant of access to hidden gear.
+
+**Acceptance source:** General records the owner's “yes” to this recommendation in the same Loom result, `f30a536c-66c9-4a82-8acf-9a9886a369d4` (question `8b62ea71-a90d-4f83-89a9-b33a1a98fb31`). See [BR-001 AC-9](/docs/requirements/requirements/br-001-catalog-changes-admin-only.md) and [OC-002](/docs/requirements/obligation-contracts/oc-002-visibility-of-unapproved-contributions.md).
 
 ### Clarification on "places" (2026-11-22)
 
