@@ -246,11 +246,15 @@ func LoadoutItemsOwned(ctx context.Context, db sqlRunner, loadoutID, userID int6
 // An item is listed only if it has a current gear row (BR-016 AC-5) and that
 // gear is approved: an item whose gear is a private item or an unapproved
 // contribution is left out, with no detail of it (OC-002 G-5, BR-016 AC-6,
-// BR-037 AC-6). The loadout's total weight is not read here and still counts
-// the left-out items. The result is never nil, so it encodes as [] when empty.
+// BR-037 AC-6). The gear name is the approved catalog row's own, read in the
+// same statement that tests its state: the item's snapshot name (the owner's
+// record of what the gear was called when its registration went, which may be
+// a never-approved name) is never public (OC-002 G-4, G-5). The loadout's
+// total weight is not read here and still counts the left-out items. The
+// result is never nil, so it encodes as [] when empty.
 func LoadoutItemsPublic(db *sql.DB, loadoutID int64) (*[]models.LoadoutItemPublic, error) {
 	rows, err := db.Query(
-		`SELECT li.loadoutItemId, li.loadoutId, g.gearId, li.quantity, li.notes, COALESCE(li.detachedGearName, g.gearName)
+		`SELECT li.loadoutItemId, li.loadoutId, g.gearId, li.quantity, li.notes, g.gearName
 		 FROM loadout_items li
 		 LEFT JOIN user_gear_registrations r ON r.userGearRegistrationId = li.registrationId
 		 JOIN gear g ON g.gearId = COALESCE(r.gearId, li.detachedGearId) AND `+gearApprovedSQL("g")+`

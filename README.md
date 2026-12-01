@@ -87,6 +87,8 @@ Database contains rows that reference a missing parent row; they are left unchan
 
 The service starts anyway, and nothing is deleted or repaired. The warning only means that those rows exist. New writes that would create such rows are refused. To list them, run `PRAGMA foreign_key_check;` in `sqlite3`; decide per row whether to delete or fix it. Requests that name catalog gear that does not exist now get 404, and deleting a catalog row that other rows still use gets 409.
 
+Migration 000013 (catalog states) does not touch those rows either. It only raises the gear and maker ID counters above every gear or maker ID that such a row already names, so a gear item or maker created later can never be issued an ID that an old row points at, and so cannot appear through that old row. Normal ID allocation is unaffected, except that the next new gear or maker ID may jump forward. If an old row names the largest possible ID (9223372036854775807), creating gear or a maker then fails with "database or disk is full" until that row is removed.
+
 ### First Google sign-in after the upgrade
 
 Accounts are bound to the stable Google subject. Existing accounts have none yet, so each one is bound at its first Google sign-in, by matching the stored email with the verified Google email. The match is exact and case-sensitive, after trimming whitespace of any kind (spaces, tabs, newlines and other Unicode whitespace). Emails are stored trimmed, and migration 000006 trims the ones already stored.

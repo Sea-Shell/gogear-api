@@ -404,6 +404,39 @@ func (w *clWorld) keepsOf(f models.LoadoutFull) (items, places []string) {
 	return items, places
 }
 
+// publicItemList is A's public item list as an anonymous caller reads it, and
+// its raw body.
+func (w *clWorld) publicItemList() ([]models.LoadoutItemPublic, string) {
+	w.env.T.Helper()
+	r := w.env.Do(http.MethodGet, "/api/v1/public/loadout/zz-cl-public/items", "", nil)
+	expectStatus(w.env.T, r, http.StatusOK)
+	var items []models.LoadoutItemPublic
+	decodeJSON(w.env.T, r, &items)
+	return items, r.Body.String()
+}
+
+// requirePublicNamesAreTheTarget: after a merge or replace the public list shows
+// the items that now name the approved target under the target's own name, and
+// nothing of the contribution's original name, which the owner's detached item
+// keeps as their snapshot (OC-002 G-4, G-5).
+func (w *clWorld) requirePublicNamesAreTheTarget(gName string) {
+	w.env.T.Helper()
+	items, body := w.publicItemList()
+	if strings.Contains(body, "zz-cl-x") {
+		w.env.T.Errorf("the public item list carries the contribution's original name:\n%s", body)
+	}
+	byID := map[int64]models.LoadoutItemPublic{}
+	for _, it := range items {
+		byID[*it.LoadoutItemID] = it
+	}
+	for _, id := range []int64{w.iW, w.i4, w.iDetached, w.iLegacy} {
+		it, ok := byID[id]
+		if !ok || it.GearID != w.g || it.GearName != gName {
+			w.env.T.Errorf("public item %d = %+v (listed %v), want gear %d named %q", id, it, ok, w.g, gName)
+		}
+	}
+}
+
 func itemByID(t *testing.T, f models.LoadoutFull, id int64) models.LoadoutItem {
 	t.Helper()
 	for _, it := range f.Items {
@@ -535,6 +568,8 @@ func TestCloseContribution_RowDiffOnlyRepointsAndKeepsEverythingTheUserProvided(
 			if it := itemByID(t, afterFull, w.iDetached); it.GearName != "zz-cl-x" {
 				t.Errorf("the item of the deleted registration reports %q, want the snapshot zz-cl-x", it.GearName)
 			}
+			// The same item is public under the approved target's name, never the snapshot.
+			w.requirePublicNamesAreTheTarget(gName)
 			// Weights: a measured weight stays whatever the gear weighs; a registration
 			// without one follows the new gear (that is the point of the merge).
 			unit := func(id int64) string {

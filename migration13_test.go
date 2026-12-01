@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"reflect"
@@ -147,7 +148,19 @@ func TestMigration13UpgradeKeepsPopulatedV12AndBackfillsApproved(t *testing.T) {
 	}
 
 	// Nothing of version 12 changed: every user-owned row, every original gear
-	// and maker column, every ID sequence.
+	// and maker column, and every ID sequence except one: the gear sequence rose
+	// from 4 to 99, the largest gear ID that registration 6 names although that
+	// gear does not exist (section 5b; TestMigration13ReservesLegacyReferencedIDs).
+	wantSeq, raised := append([]string(nil), before["sqlite_sequence"]...), 0
+	for i, row := range wantSeq {
+		if row == "gear|4" {
+			wantSeq[i], raised = "gear|99", raised+1
+		}
+	}
+	if raised != 1 {
+		t.Fatalf("the seed's gear sequence is not 4: %v", before["sqlite_sequence"])
+	}
+	before["sqlite_sequence"] = wantSeq
 	if after := snapshot(t, db); !reflect.DeepEqual(after, before) {
 		for k := range before {
 			if !reflect.DeepEqual(after[k], before[k]) {
@@ -445,9 +458,10 @@ func TestMigration13GearIDsAreNeverReused(t *testing.T) {
 	if seqBefore < maxBefore {
 		t.Fatalf("seed sequence %d below max ID %d", seqBefore, maxBefore)
 	}
-	// IDs issued and deleted before the migration stay burnt.
-	mustExec(t, db, `INSERT INTO gear (gearTopCategoryId, gearCategoryId, gearManufactureId, gearName) VALUES (1, 1, 1, 'burnt')`)
-	burnt := scalar[int](t, db, `SELECT MAX(gearId) FROM gear`)
+	// An ID issued and deleted before the migration stays burnt, even above the
+	// ID that registration 6 names (99): the floor of section 5b never lowers a sequence.
+	mustExec(t, db, `INSERT INTO gear (gearId, gearTopCategoryId, gearCategoryId, gearManufactureId, gearName) VALUES (120, 1, 1, 1, 'burnt')`)
+	const burnt = 120
 	mustExec(t, db, `DELETE FROM gear WHERE gearId = ?`, burnt)
 
 	migrateTo(t, db, 13)
@@ -476,6 +490,107 @@ func TestMigration13GearIDsAreNeverReused(t *testing.T) {
 	migrateTo(t, db, 13)
 	if got := addGear(t, db, "n3", "private", 1, 0); got <= again {
 		t.Errorf("after down and up the new ID %d is not above %d", got, again)
+	}
+}
+
+// withForeignKeysOff runs fn on one connection with enforcement off, as a
+// database written before foreign keys were enforced would hold such rows,
+// and turns enforcement back on.
+func withForeignKeysOff(t *testing.T, db *sql.DB, fn func(exec func(q string, args ...any))) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := conn.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec(`PRAGMA foreign_keys = OFF`)
+	fn(exec)
+	exec(`PRAGMA foreign_keys = ON`)
+}
+
+// ADR-005 D-4 step 5 and OC-002 G-3, G-5, ARS-001 section 2.3 (section 5b of
+// the migration): an ID that a legacy row already names, though no such gear
+// or maker exists, is never issued afterwards, so the old reference cannot
+// come to name gear or a maker that someone else created and nobody approved.
+// The legacy rows themselves are neither changed nor deleted.
+func TestMigration13ReservesLegacyReferencedIDs(t *testing.T) {
+	db := loadoutV12DB(t)
+	withForeignKeysOff(t, db, func(exec func(string, ...any)) {
+		exec(`INSERT INTO user_gear_registrations (userGearRegistrationId, gearId, userId) VALUES (50, 140, 2)`) // gear missing, above the seed's 99
+		exec(`INSERT INTO loadout_items (loadoutItemId, loadoutId, detachedReason, detachedGearId, detachedGearName, detachedUnitWeight, detachedWeightSource)
+			VALUES (60, 1, 'legacy', 180, 'old', NULL, NULL)`) // a detached item naming missing gear 180
+		exec(`INSERT INTO gear (gearId, gearTopCategoryId, gearCategoryId, gearManufactureId, gearName) VALUES (200, 1, 1, 77, 'old gear of a missing maker')`)
+		exec(`INSERT INTO user_gear_registrations (userGearRegistrationId, gearId, userId) VALUES (51, 'not-an-id', 2)`) // text matches no ID
+	})
+	// A sequence row exists only once a table has issued an ID; model a maker table that never did.
+	mustExec(t, db, `DELETE FROM sqlite_sequence WHERE name = 'manufacture'`)
+	regsBefore := table(t, db, `SELECT * FROM user_gear_registrations ORDER BY 1`)
+	itemsBefore := table(t, db, `SELECT * FROM loadout_items ORDER BY 1`)
+
+	migrateTo(t, db, 13)
+
+	if got := scalar[int](t, db, `SELECT seq FROM sqlite_sequence WHERE name = 'gear'`); got != 200 {
+		t.Errorf("gear sequence = %d, want 200 (the largest of: registration 140, detached item 180, existing gear 200)", got)
+	}
+	if got := table(t, db, `SELECT seq FROM sqlite_sequence WHERE name = 'manufacture'`); !reflect.DeepEqual(got, []string{"77"}) {
+		t.Errorf("manufacture sequence rows = %v, want one row at 77, the maker the legacy gear names", got)
+	}
+	if got := table(t, db, `SELECT * FROM user_gear_registrations ORDER BY 1`); !reflect.DeepEqual(got, regsBefore) {
+		t.Errorf("registrations changed:\n got %q\nwant %q", got, regsBefore)
+	}
+	if got := table(t, db, `SELECT * FROM loadout_items ORDER BY 1`); !reflect.DeepEqual(got, itemsBefore) {
+		t.Errorf("loadout items changed:\n got %q\nwant %q", got, itemsBefore)
+	}
+
+	// New rows land above every legacy reference; the legacy ones still name nothing.
+	g := addGear(t, db, "later", "private", 1, 0)
+	if g != 201 {
+		t.Errorf("new gear ID = %d, want 201", g)
+	}
+	mustExec(t, db, `INSERT INTO manufacture (manufactureName, manufactureState, manufactureCreatorUserId) VALUES ('later maker', 'pending', 1)`)
+	if m := scalar[int](t, db, `SELECT MAX(manufactureId) FROM manufacture`); m != 78 {
+		t.Errorf("new maker ID = %d, want 78", m)
+	}
+	for _, q := range []string{
+		`SELECT COUNT(*) FROM user_gear_registrations r JOIN gear g ON g.gearId = r.gearId WHERE r.userGearRegistrationId IN (6, 50, 51)`,
+		`SELECT COUNT(*) FROM loadout_items li JOIN gear g ON g.gearId = li.detachedGearId WHERE li.loadoutItemId = 60`,
+		`SELECT COUNT(*) FROM gear g JOIN manufacture m ON m.manufactureId = g.gearManufactureId WHERE g.gearId = 200`,
+	} {
+		if n := scalar[int](t, db, q); n != 0 {
+			t.Errorf("a legacy reference now reaches a row created after it: %s", q)
+		}
+	}
+	if got := table(t, db, `PRAGMA integrity_check`); !reflect.DeepEqual(got, []string{"ok"}) {
+		t.Errorf("integrity_check = %v", got)
+	}
+}
+
+// Edge of the same rule: a legacy reference at the largest 64-bit integer
+// leaves no ID to issue, so the next insert fails instead of reusing it. The
+// reference itself stays untouched.
+func TestMigration13LegacyReferenceAtTheLargestIDLeavesNoIDToIssue(t *testing.T) {
+	db := loadoutV12DB(t)
+	const largest = int64(9223372036854775807)
+	withForeignKeysOff(t, db, func(exec func(string, ...any)) {
+		exec(`INSERT INTO user_gear_registrations (userGearRegistrationId, gearId, userId) VALUES (50, ?, 2)`, largest)
+	})
+	migrateTo(t, db, 13)
+	if got := scalar[int64](t, db, `SELECT seq FROM sqlite_sequence WHERE name = 'gear'`); got != largest {
+		t.Errorf("gear sequence = %d, want %d", got, largest)
+	}
+	mustFail(t, db, "full", gearBaseInsert, "later", 150, "private", 1, 0)
+	if n := scalar[int](t, db, `SELECT COUNT(*) FROM gear WHERE gearId > 4`); n != 0 {
+		t.Errorf("%d gear rows were issued above the reserved ID", n)
+	}
+	if got := scalar[int64](t, db, `SELECT gearId FROM user_gear_registrations WHERE userGearRegistrationId = 50`); got != largest {
+		t.Errorf("the legacy registration now names %d", got)
 	}
 }
 
@@ -672,8 +787,10 @@ func TestMigration13DownRestoresVersion12Shape(t *testing.T) {
 	if n := len(after["manufacture"]); n != len(before["manufacture"])+1 {
 		t.Errorf("manufacture rows after down = %d", n)
 	}
-	if got := scalar[int](t, db, `SELECT seq FROM sqlite_sequence WHERE name = 'gear'`); got != 5 {
-		t.Errorf("gear sequence after down = %d, want 5", got)
+	// The sequence stays where up left it: past the legacy reference to gear 99
+	// (section 5b), and past the gear added at version 13.
+	if got := scalar[int](t, db, `SELECT seq FROM sqlite_sequence WHERE name = 'gear'`); got != 100 {
+		t.Errorf("gear sequence after down = %d, want 100", got)
 	}
 	for _, k := range []string{"gear", "manufacture", "sqlite_sequence"} {
 		after[k], before[k] = nil, nil

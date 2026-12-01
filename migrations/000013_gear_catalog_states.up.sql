@@ -10,6 +10,9 @@
 -- maker 'approved'. Nothing is rebuilt: the gear table keeps its
 -- sqlite_sequence entry, so a deleted gear ID is never issued again and a
 -- closure row keyed by it cannot be confused with a live row (ADR-005 D-4).
+-- Section 5b raises the gear and maker sequences above every ID that a legacy
+-- row already names, so a later insert cannot take an ID that an old orphan
+-- reference points at.
 -- Not idempotent: a replay on a migrated database fails on the first
 -- statement and changes nothing.
 --
@@ -133,6 +136,42 @@ WHEN NOT (
 BEGIN
     SELECT RAISE(ABORT, 'gear review round must advance by one exactly when gear enters waiting');
 END;
+
+-- 5b. Legacy references to rows that do not exist (a registration or detached
+--    loadout item naming a gear ID, or a gear row naming a maker ID, from
+--    before foreign keys were enforced) must never meet a row created later:
+--    the new gear or maker would be read through that old reference by a user
+--    who is not its creator, before anyone approves it. The ID sequences are
+--    raised to cover every stored reference, so such an ID is never issued.
+--    Nothing is deleted or rewritten: the orphan rows stay as they are, and
+--    foreign_key_check still reports them. Only integer-typed values are
+--    counted (a text value in these columns matches no gear or maker ID, and
+--    would sort above every integer). A sequence is only raised, never
+--    lowered. sqlite_sequence has no row for a table that never issued an ID,
+--    so the second statement adds the missing row. A reference at the
+--    largest 64-bit integer leaves no ID to issue: the next insert into that
+--    table then fails loudly (SQLITE_FULL) instead of binding the reference.
+UPDATE sqlite_sequence
+   SET seq = MAX(seq, (SELECT COALESCE(MAX(id), 0)
+                       FROM (SELECT gearId AS id FROM user_gear_registrations WHERE typeof(gearId) = 'integer'
+                             UNION ALL
+                             SELECT detachedGearId FROM loadout_items WHERE typeof(detachedGearId) = 'integer')))
+ WHERE name = 'gear';
+INSERT INTO sqlite_sequence (name, seq)
+SELECT 'gear', floor
+FROM (SELECT COALESCE(MAX(id), 0) AS floor
+      FROM (SELECT gearId AS id FROM user_gear_registrations WHERE typeof(gearId) = 'integer'
+            UNION ALL
+            SELECT detachedGearId FROM loadout_items WHERE typeof(detachedGearId) = 'integer'))
+WHERE floor > 0 AND NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'gear');
+
+UPDATE sqlite_sequence
+   SET seq = MAX(seq, (SELECT COALESCE(MAX(gearManufactureId), 0) FROM gear WHERE typeof(gearManufactureId) = 'integer'))
+ WHERE name = 'manufacture';
+INSERT INTO sqlite_sequence (name, seq)
+SELECT 'manufacture', floor
+FROM (SELECT COALESCE(MAX(gearManufactureId), 0) AS floor FROM gear WHERE typeof(gearManufactureId) = 'integer')
+WHERE floor > 0 AND NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'manufacture');
 
 -- 6. ADR-005 D-8: the database repeats the API's assignment rule. A write
 --    "newly assigns" a reference when it creates the row or changes the stored
