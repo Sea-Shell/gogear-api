@@ -444,17 +444,58 @@ func TestNewRouter_T_D14_NoDataRouteCarriesAClosedContribution(t *testing.T) {
 		sweep(who, "GET /api/v1/public/loadout/:slug", ":slug", t14Slug)
 		sweep(who, "GET /api/v1/public/loadout/:slug/items", ":slug", t14Slug)
 	}
-	// A copy of A's loadout names what it leaves out, which is nothing: every item follows the target.
-	copyRec := w.send("A", "POST /api/v1/loadout/:loadout/copy", map[string]any{"loadout_name": "t14-copy", "copy_places": true, "copy_notes_and_goal": true}, ":loadout", w.lo["A"])
-	exercised["POST /api/v1/loadout/:loadout/copy"] = true
-	w.must(copyRec, http.StatusCreated)
-	for _, name := range w.names {
-		if strings.Contains(copyRec.Body.String(), name) {
-			t.Errorf("the copy of A's loadout carries the closed contribution's %q: %s", name, copyRec.Body.String())
+	// The copy response, as each caller on their own nonempty loadout. A's items
+	// are the registrations the merge and the replace repointed to the target;
+	// B's and C's are their own registrations of the target. A copy names what
+	// it leaves out, which must be nothing (every item has a live registration
+	// of approved gear), carries no closed name, and reports and creates as many
+	// items as its source holds, each named by the target.
+	copied := map[string]bool{}
+	for _, who := range []string{"A", "B", "C"} {
+		var source int
+		if err := w.db.QueryRow(`SELECT COUNT(*) FROM loadout_items WHERE loadoutId = ?`, w.lo[who]).Scan(&source); err != nil || source == 0 {
+			t.Fatalf("fixture: %s's loadout holds %d items (%v), want a nonempty source", who, source, err)
+		}
+		rec := w.send(who, "POST /api/v1/loadout/:loadout/copy", map[string]any{"loadout_name": "t14-copy-" + who, "copy_places": true, "copy_notes_and_goal": true}, ":loadout", w.lo[who])
+		exercised["POST /api/v1/loadout/:loadout/copy"] = true
+		copied[who] = true
+		w.must(rec, http.StatusCreated)
+		body := rec.Body.String()
+		var res struct {
+			Loadout struct {
+				ID        int64  `json:"loadout_id"`
+				UserID    int64  `json:"user_id"`
+				Name      string `json:"loadout_name"`
+				ItemCount int    `json:"item_count"`
+			} `json:"loadout"`
+			LeftOut []json.RawMessage `json:"left_out"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+			t.Fatalf("%s's copy reply = %s (%v)", who, body, err)
+		}
+		if res.Loadout.UserID != w.id[who] || res.Loadout.Name != "t14-copy-"+who || res.Loadout.ID == w.lo[who] || res.Loadout.ItemCount != source {
+			t.Errorf("%s's copy = %+v, want a new loadout of %s named t14-copy-%s with %d items", who, res.Loadout, who, who, source)
+		}
+		if res.LeftOut == nil || len(res.LeftOut) != 0 {
+			t.Errorf("%s's copy leaves out %s, want an empty list: every item follows the target", who, body)
+		}
+		for _, name := range w.names {
+			if strings.Contains(body, name) {
+				t.Errorf("%s's copy response carries the closed contribution's %q: %s", who, name, body)
+			}
+		}
+		items := w.must(w.req(who, http.MethodGet, fmt.Sprintf("/api/v1/loadout/%d/item/list", res.Loadout.ID), nil), http.StatusOK).Body.String()
+		if n := strings.Count(items, `"gear_name": "re-approved"`) + strings.Count(items, `"gear_name":"re-approved"`); n != source {
+			t.Errorf("%s's copied items name the target %d times, want %d: %s", who, n, source, items)
+		}
+		for _, name := range w.names {
+			if strings.Contains(items, name) {
+				t.Errorf("%s's copied items carry the closed contribution's %q: %s", who, name, items)
+			}
 		}
 	}
-	if !strings.Contains(copyRec.Body.String(), `"left_out":[]`) && !strings.Contains(strings.ReplaceAll(copyRec.Body.String(), " ", ""), `"left_out":[]`) {
-		t.Errorf("the copy of A's loadout leaves out %s, want nothing: every item follows the target", copyRec.Body.String())
+	if len(copied) != 3 {
+		t.Errorf("the copy response was read as %v, want A, B and C", copied)
 	}
 
 	// The data the sweep reads is not empty: the public list shows A's two items under the target's name.
