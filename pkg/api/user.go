@@ -688,7 +688,7 @@ func ClearUserEmailEdited(c *gin.Context) {
 // DeleteUser delets user from database
 //
 //	@Summary		Delete user with ID
-//	@Description	Delete the caller's own account together with all of its registrations, container links, loadouts and loadout items, all or nothing. Other accounts are refused with 403, admins included.
+//	@Description	Delete the caller's own account together with all of its registrations, container links, loadouts and loadout items, all or nothing. The caller's unapproved catalog data goes with it: gear the caller created that is not approved (private, waiting or not approved), the caller's contribution closures, and makers the caller created that are still pending and used by no gear. Approved gear is catalog data and stays; only its creator is cleared. Other accounts are refused with 403, admins included, and so is the permanent admin's own account.
 //	@Security		BearerAuth
 //	@Tags			User
 //	@Accept			json
@@ -696,6 +696,8 @@ func ClearUserEmailEdited(c *gin.Context) {
 //	@Param			user	path		int				true	"Unique ID of user you want to update"
 //	@Success		200		{object}	models.Status	"status: success when all goes well"
 //	@Failure		default	{object}	models.Error
+//	@Failure		403		{object}	models.Error	"another account, or the permanent admin"
+//	@Failure		404		{object}	models.Error	"user not found"
 //	@Router			/api/v1/users/{user}/delete [delete]
 func DeleteUser(c *gin.Context) {
 	c.Header("Content-Type", "application/json")

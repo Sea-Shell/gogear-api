@@ -251,7 +251,7 @@ func ListTopCategory(c *gin.Context) {
 }
 
 // @Summary		Update top category with ID
-// @Description	Update top category identified by ID. Requires a JWT issued with the admin audience. top_category_is_container sets the container setting; absent or null leaves it unchanged.
+// @Description	Update top category identified by ID. Requires a JWT issued with the admin audience. top_category_is_container sets the container setting; absent or null leaves it unchanged. top_category_is_archived is read-only: it is ignored when sent, and only the archive route sets it.
 // @Security		BearerAuth
 // @Tags			Top Category
 // @Accept			json
@@ -293,7 +293,7 @@ func UpdateTopCategory(c *gin.Context) {
 }
 
 // @Summary		Insert new top category
-// @Description	Insert new top category with corresponding values. Requires a JWT issued with the admin audience. A new top category is not a container category unless top_category_is_container is true.
+// @Description	Insert new top category with corresponding values. Requires a JWT issued with the admin audience. A new top category is not a container category unless top_category_is_container is true. top_category_is_archived is read-only: it is ignored when sent, a new top category is never archived, and only the archive route archives one.
 // @Security		BearerAuth
 // @Tags			Top Category
 // @Accept			json

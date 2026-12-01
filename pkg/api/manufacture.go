@@ -232,7 +232,7 @@ func ListManufacture(c *gin.Context) {
 }
 
 // @Summary		Update manufacture with ID
-// @Description	Update manufacture identified by ID
+// @Description	Update manufacture identified by ID. Requires a JWT issued with the admin audience. Only the name changes. manufacture_is_archived is read-only: it is ignored when sent, and only the archive route sets it. An unknown ID, or a maker that is not approved, is 404.
 // @Security		BearerAuth
 // @Tags			Manufacture
 // @Accept			json
@@ -242,6 +242,8 @@ func ListManufacture(c *gin.Context) {
 // @Success		200			{object}	models.Status		"status: success when all goes well"
 // @Failure		default		{object}	models.Error
 // @Failure		400		{object}	models.Error
+// @Failure		403		{object}	models.Error	"admin privileges required"
+// @Failure		404		{object}	models.Error
 // @Router			/api/v1/manufacture/{manufacture}/update [post]
 func UpdateManufacture(c *gin.Context) {
 	c.Header("Content-Type", "application/json")
@@ -265,7 +267,7 @@ func UpdateManufacture(c *gin.Context) {
 }
 
 // @Summary		Insert new manufacture
-// @Description	Insert new manufacture with corresponding values
+// @Description	Insert new manufacture with corresponding values. Requires a JWT issued with the admin audience. manufacture_is_archived is read-only: it is ignored when sent, a new maker is never archived, and only the archive route archives one.
 // @Security		BearerAuth
 // @Tags			Manufacture
 // @Accept			json
@@ -273,6 +275,7 @@ func UpdateManufacture(c *gin.Context) {
 // @Param			request	body		models.Manufacture	true	"query params"	test
 // @Success		200		{object}	models.Manufacture	"status: success when all goes well"
 // @Failure		default	{object}	models.Error
+// @Failure		403		{object}	models.Error	"admin privileges required"
 // @Router			/api/v1/manufacture/insert [put]
 func InsertManufacture(c *gin.Context) {
 	c.Header("Content-Type", "application/json")

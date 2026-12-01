@@ -284,7 +284,7 @@ func ListCategory(c *gin.Context) {
 }
 
 // @Summary		Update category with ID
-// @Description	Update category identified by ID. Requires a JWT issued with the admin audience. category_container sets the container setting: "container" or "not_container" sets it, "inherit" removes it so the top category's setting applies; absent or null leaves it unchanged; any other value is 400. category_is_container is read-only and ignored.
+// @Description	Update category identified by ID. Requires a JWT issued with the admin audience. category_container sets the container setting: "container" or "not_container" sets it, "inherit" removes it so the top category's setting applies; absent or null leaves it unchanged; any other value is 400. category_is_container is read-only and ignored. category_is_archived and top_category_is_archived are read-only too: they are ignored when sent, and only the archive route sets them. A category_top_category_id that names no top category is 400. Moving the sub-category under a top category that differs from the stored one newly assigns it: an archived top category is 409 ("an archived maker or category cannot be newly assigned"), after the 400 checks. Sending the stored top category back is not an assignment, and an archived sub-category can still be renamed.
 // @Security		BearerAuth
 // @Tags			Category
 // @Accept			json
@@ -295,6 +295,8 @@ func ListCategory(c *gin.Context) {
 // @Failure		default		{object}	models.Error
 // @Failure		400		{object}	models.Error
 // @Failure		403		{object}	models.Error	"admin privileges required"
+// @Failure		404		{object}	models.Error
+// @Failure		409		{object}	models.Error	"an archived maker or category cannot be newly assigned"
 // @Router			/api/v1/category/{category}/update [post]
 func UpdateCategory(c *gin.Context) {
 	c.Header("Content-Type", "application/json")
@@ -351,7 +353,7 @@ func UpdateCategory(c *gin.Context) {
 }
 
 // @Summary		Insert new category
-// @Description	Insert new category with corresponding values. Requires a JWT issued with the admin audience. Without category_container (or with null or "inherit") the new sub-category has no explicit container setting and follows its top category.
+// @Description	Insert new category with corresponding values. Requires a JWT issued with the admin audience. Without category_container (or with null or "inherit") the new sub-category has no explicit container setting and follows its top category. A category_top_category_id that names no top category is 400. A new sub-category newly assigns its top category, so an archived top category is 409 ("an archived maker or category cannot be newly assigned"), after the 400 checks. category_is_archived and top_category_is_archived are read-only and ignored when sent: a new sub-category is never archived, and only the archive route archives one.
 // @Security		BearerAuth
 // @Tags			Category
 // @Accept			json
@@ -361,6 +363,7 @@ func UpdateCategory(c *gin.Context) {
 // @Failure		default	{object}	models.Error
 // @Failure		400		{object}	models.Error
 // @Failure		403		{object}	models.Error	"admin privileges required"
+// @Failure		409		{object}	models.Error	"an archived maker or category cannot be newly assigned"
 // @Router			/api/v1/category/insert [put]
 func InsertCategory(c *gin.Context) {
 	c.Header("Content-Type", "application/json")

@@ -27,7 +27,7 @@ import (
 // ListUserGear list the users registered gear
 //
 //	@Summary		List users gear
-//	@Description	Get a list a users gear
+//	@Description	Get a list a users gear. Only the caller's own registrations can be listed: another user's ID is 403. Each registration reports its gear's state for the owner (gear_catalog_state: approved, or private, waiting or not_approved for the owner's own gear) and gear_state_reason, the decline reason, null unless the state is not_approved.
 //	@Security		BearerAuth
 //	@Tags			User gear
 //	@Accept			json
@@ -41,6 +41,7 @@ import (
 //	@Param			container	query		string	false	"show container gear only. valid values are true, false, all"	default(all)
 //	@Success		200			{object}	models.ResponsePayload{items=[]models.UserGear}
 //	@Failure		default		{object}	models.Error
+//	@Failure		403			{object}	models.Error	"another user's registrations"
 //	@Router			/api/v1/usergear/{user}/list [get]
 func ListUserGear(c *gin.Context) {
 	log := c.MustGet("logger").(*zap.SugaredLogger)
@@ -121,13 +122,14 @@ func ListUserGear(c *gin.Context) {
 // GetUserGear retrives the users full gear list
 //
 //	@Summary		Get user registered gear with ID
-//	@Description	Get user registeredgear spessific to ID
+//	@Description	Get user registeredgear spessific to ID. Only the owner can; anyone else gets 404, as for an unknown ID. It reports the gear's state for the owner (gear_catalog_state: approved, or private, waiting or not_approved for the owner's own gear) and gear_state_reason, the decline reason, null unless the state is not_approved.
 //	@Security		BearerAuth
 //	@Tags			User gear
 //	@Accept			json
 //	@Produce		json
 //	@Param			usergear	path		int				true	"Unique ID of user registered gear you want to get"
 //	@Success		200			{object}	models.UserGear	"desc"
+//	@Failure		404			{object}	models.Error	"unknown registration, or one owned by someone else"
 //	@Router			/api/v1/usergear/registration/{usergear}/get [get]
 func GetUserGear(c *gin.Context) {
 	log := c.MustGet("logger").(*zap.SugaredLogger)

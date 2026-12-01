@@ -108,7 +108,7 @@ func readFullGear(ctx context.Context, db *sql.DB, caller, gearID int64) (*model
 // ListGear lists gear in the database
 //
 //	@Summary		List gear
-//	@Description	Get a list of gear items
+//	@Description	Get a list of gear items: approved catalog gear, and the caller's own gear that is not approved (private, waiting or not approved). Nobody else's unapproved gear is listed, admins included. gear_catalog_state is the state for the caller, and gear_state_reason is the decline reason, null unless the state is not_approved.
 //	@Security		BearerAuth
 //	@Tags			Gear
 //	@Accept			json
@@ -246,7 +246,7 @@ func ListGear(c *gin.Context) {
 // SearchGear is a function to search for gear items
 //
 //	@Summary		Search for gear
-//	@Description	Get a list of gear items based on search patterns
+//	@Description	Get a list of gear items based on search patterns. Like the gear list, it covers approved catalog gear and the caller's own gear that is not approved, and never anyone else's unapproved gear, admins included. gear_catalog_state is the state for the caller, and gear_state_reason is the decline reason, null unless the state is not_approved.
 //	@Security		BearerAuth
 //	@Tags			Gear
 //	@Accept			json
@@ -378,7 +378,7 @@ func SearchGear(c *gin.Context) {
 // GetGear gets spessific gear based on ID
 //
 //	@Summary		Get gear with ID
-//	@Description	Get gear spessific to ID
+//	@Description	Get gear spessific to ID. Approved catalog gear, and the caller's own gear that is not approved, can be read. Anyone else's unapproved gear, admins included, answers exactly like an unknown ID. gear_catalog_state is the state for the caller, and gear_state_reason is the decline reason, null unless the state is not_approved.
 //	@Security		BearerAuth
 //	@Tags			Gear
 //	@Accept			json
@@ -418,7 +418,7 @@ func GetGear(c *gin.Context) {
 // InsertGear insert new gear according to spessification
 //
 //	@Summary		Insert new gear
-//	@Description	Insert new gear with corresponding values. gear_is_container is read-only: it is ignored when sent, and the response reports the status derived from the gear's sub-category.
+//	@Description	Insert new gear with corresponding values. Requires a JWT issued with the admin audience. gear_is_container is read-only: it is ignored when sent, and the response reports the status derived from the gear's sub-category. A maker that is not approved, and a sub-category or top category that does not exist, are 400. A new gear row newly assigns its maker, sub-category and top category, so an archived maker, an archived top category, and a sub-category that is archived or whose top category is archived are 409 ("an archived maker or category cannot be newly assigned"), checked after the 400 rules. Nothing is created in either case.
 //	@Security		BearerAuth
 //	@Tags			Gear
 //	@Accept			json
@@ -427,6 +427,8 @@ func GetGear(c *gin.Context) {
 //	@Success		200		{object}	models.Gear			"the created gear"
 //	@Failure		default	{object}	models.Error
 //	@Failure		400		{object}	models.Error
+//	@Failure		403		{object}	models.Error	"admin privileges required"
+//	@Failure		409		{object}	models.Error	"an archived maker or category cannot be newly assigned"
 //	@Router			/api/v1/gear/insert [put]
 func InsertGear(c *gin.Context) {
 	c.Header("Content-Type", "application/json")
@@ -494,7 +496,7 @@ func InsertGear(c *gin.Context) {
 // UpdateGear updates existing gear
 //
 //	@Summary		Update gear with ID
-//	@Description	Update gear identified by ID
+//	@Description	Update gear identified by ID. Requires a JWT issued with the admin audience. Only approved gear is reachable here; any other gear (someone's contribution or private item) answers 404 like an unknown ID. A maker that is not approved, and a sub-category or top category that does not exist, are 400. A maker, sub-category or top category the body sends with a value that differs from the stored one is newly assigned: an archived maker, an archived top category, and a sub-category that is archived or whose top category is archived are 409 ("an archived maker or category cannot be newly assigned"), checked after the 400 rules. Sending the stored value back, or leaving the field out, is not an assignment, so renaming gear that keeps an archived entry still works.
 //	@Security		BearerAuth
 //	@Tags			Gear
 //	@Accept			json
@@ -504,6 +506,9 @@ func InsertGear(c *gin.Context) {
 //	@Success		200		{object}	models.Status		"status: success when all goes well"
 //	@Failure		default	{object}	models.Error
 //	@Failure		400		{object}	models.Error
+//	@Failure		403		{object}	models.Error	"admin privileges required"
+//	@Failure		404		{object}	models.Error
+//	@Failure		409		{object}	models.Error	"an archived maker or category cannot be newly assigned"
 //	@Router			/api/v1/gear/{gear}/update [post]
 func UpdateGear(c *gin.Context) {
 	c.Header("Content-Type", "application/json")

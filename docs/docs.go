@@ -29,7 +29,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Insert new category with corresponding values. Requires a JWT issued with the admin audience. Without category_container (or with null or \"inherit\") the new sub-category has no explicit container setting and follows its top category.",
+                "description": "Insert new category with corresponding values. Requires a JWT issued with the admin audience. Without category_container (or with null or \"inherit\") the new sub-category has no explicit container setting and follows its top category. A category_top_category_id that names no top category is 400. A new sub-category newly assigns its top category, so an archived top category is 409 (\"an archived maker or category cannot be newly assigned\"), after the 400 checks. category_is_archived and top_category_is_archived are read-only and ignored when sent: a new sub-category is never archived, and only the archive route archives one.",
                 "consumes": [
                     "application/json"
                 ],
@@ -66,6 +66,12 @@ const docTemplate = `{
                     },
                     "403": {
                         "description": "admin privileges required",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "an archived maker or category cannot be newly assigned",
                         "schema": {
                             "$ref": "#/definitions/models.Error"
                         }
@@ -333,7 +339,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Update category identified by ID. Requires a JWT issued with the admin audience. category_container sets the container setting: \"container\" or \"not_container\" sets it, \"inherit\" removes it so the top category's setting applies; absent or null leaves it unchanged; any other value is 400. category_is_container is read-only and ignored.",
+                "description": "Update category identified by ID. Requires a JWT issued with the admin audience. category_container sets the container setting: \"container\" or \"not_container\" sets it, \"inherit\" removes it so the top category's setting applies; absent or null leaves it unchanged; any other value is 400. category_is_container is read-only and ignored. category_is_archived and top_category_is_archived are read-only too: they are ignored when sent, and only the archive route sets them. A category_top_category_id that names no top category is 400. Moving the sub-category under a top category that differs from the stored one newly assigns it: an archived top category is 409 (\"an archived maker or category cannot be newly assigned\"), after the 400 checks. Sending the stored top category back is not an assignment, and an archived sub-category can still be renamed.",
                 "consumes": [
                     "application/json"
                 ],
@@ -377,6 +383,18 @@ const docTemplate = `{
                     },
                     "403": {
                         "description": "admin privileges required",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "an archived maker or category cannot be newly assigned",
                         "schema": {
                             "$ref": "#/definitions/models.Error"
                         }
@@ -563,7 +581,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "The caller's own contributions and how each stands: waiting, approved, not approved (with the admin's reason) or merged (with the gear it was merged into, whose name is kept even if that gear is deleted later). A merged contribution has gear_id null and gear_name as contributed. Private items, gear an admin added directly and contributions withdrawn by replacing are not listed. Nobody else's contributions are ever listed, admins included. Newest state change first.",
+                "description": "The caller's own contributions and how each stands: waiting, approved, not approved (with the admin's reason) or merged (with the gear it was merged into, whose name is kept even if that gear is deleted later). A merged contribution has gear_id null and gear_name as contributed. An approved contribution keeps the name it had when it was approved, whatever an admin renames the gear to later. Private items, gear an admin added directly and contributions withdrawn by replacing are not listed. Nobody else's contributions are ever listed, admins included. Newest state change first.",
                 "produces": [
                     "application/json"
                 ],
@@ -957,7 +975,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Changes the fields a body names on gear the caller added, while it is private, waiting or not approved: gear_name, a maker (manufacture_id the caller can see, or new_manufacture_name, a maker created with the change and visible only to the caller until an admin approves gear that uses it), gear_category_id (a sub-category; the top category is taken from it), gear_weight with gear_weight_source (\"maker\" or \"weighed\"; a changed catalog weight changes no measured weight) and gear_size_definition. An absent or null field keeps its value, so a weight cannot be removed this way. The state, the review round and the creator never change here: an edit keeps a private item private, a waiting contribution waiting and a not-approved one not approved until it is sent again. Registrations and loadouts are not touched. Anyone but the creator, admins included, gets 404, as for an unknown ID; so does the creator's own gear that is not a contribution or private item. The creator's own approved or merged contribution is 409. Order: 404, then 400, then 409.",
+                "description": "Changes the fields a body names on gear the caller added, while it is private, waiting or not approved: gear_name, a maker (manufacture_id the caller can see, or new_manufacture_name, a maker created with the change and visible only to the caller until an admin approves gear that uses it), gear_category_id (a sub-category; the top category is taken from it), gear_weight with gear_weight_source (\"maker\" or \"weighed\"; a changed catalog weight changes no measured weight) and gear_size_definition. An absent or null field keeps its value, so a weight cannot be removed this way. The state, the review round and the creator never change here: an edit keeps a private item private, a waiting contribution waiting and a not-approved one not approved until it is sent again. Registrations and loadouts are not touched. Anyone but the creator, admins included, gets 404, as for an unknown ID; so does the creator's own gear that is not a contribution or private item. The creator's own approved or merged contribution is 409. An unknown or hidden maker is 404 (the same body for both) and a gear_category_id that names no sub-category is 400. A maker or sub-category that differs from the stored one is newly assigned and must not be archived: an archived maker, a sub-category that is archived, or one whose top category is archived is 409 (\"an archived maker or category cannot be newly assigned\"); keeping the stored maker or sub-category is not an assignment. Order: 404, then 400, then 409 (a closed contribution first, then an archived assignment).",
                 "consumes": [
                     "application/json"
                 ],
@@ -1021,7 +1039,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Insert new gear with corresponding values. gear_is_container is read-only: it is ignored when sent, and the response reports the status derived from the gear's sub-category.",
+                "description": "Insert new gear with corresponding values. Requires a JWT issued with the admin audience. gear_is_container is read-only: it is ignored when sent, and the response reports the status derived from the gear's sub-category. A maker that is not approved, and a sub-category or top category that does not exist, are 400. A new gear row newly assigns its maker, sub-category and top category, so an archived maker, an archived top category, and a sub-category that is archived or whose top category is archived are 409 (\"an archived maker or category cannot be newly assigned\"), checked after the 400 rules. Nothing is created in either case.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1056,6 +1074,18 @@ const docTemplate = `{
                             "$ref": "#/definitions/models.Error"
                         }
                     },
+                    "403": {
+                        "description": "admin privileges required",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "an archived maker or category cannot be newly assigned",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
                     "default": {
                         "description": "",
                         "schema": {
@@ -1072,7 +1102,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Get a list of gear items",
+                "description": "Get a list of gear items: approved catalog gear, and the caller's own gear that is not approved (private, waiting or not approved). Nobody else's unapproved gear is listed, admins included. gear_catalog_state is the state for the caller, and gear_state_reason is the decline reason, null unless the state is not_approved.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1172,7 +1202,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Get a list of gear items based on search patterns",
+                "description": "Get a list of gear items based on search patterns. Like the gear list, it covers approved catalog gear and the caller's own gear that is not approved, and never anyone else's unapproved gear, admins included. gear_catalog_state is the state for the caller, and gear_state_reason is the decline reason, null unless the state is not_approved.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1300,7 +1330,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Get gear spessific to ID",
+                "description": "Get gear spessific to ID. Approved catalog gear, and the caller's own gear that is not approved, can be read. Anyone else's unapproved gear, admins included, answers exactly like an unknown ID. gear_catalog_state is the state for the caller, and gear_state_reason is the decline reason, null unless the state is not_approved.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1343,7 +1373,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Update gear identified by ID",
+                "description": "Update gear identified by ID. Requires a JWT issued with the admin audience. Only approved gear is reachable here; any other gear (someone's contribution or private item) answers 404 like an unknown ID. A maker that is not approved, and a sub-category or top category that does not exist, are 400. A maker, sub-category or top category the body sends with a value that differs from the stored one is newly assigned: an archived maker, an archived top category, and a sub-category that is archived or whose top category is archived are 409 (\"an archived maker or category cannot be newly assigned\"), checked after the 400 rules. Sending the stored value back, or leaving the field out, is not an assignment, so renaming gear that keeps an archived entry still works.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1381,6 +1411,24 @@ const docTemplate = `{
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "admin privileges required",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "an archived maker or category cannot be newly assigned",
                         "schema": {
                             "$ref": "#/definitions/models.Error"
                         }
@@ -1782,7 +1830,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "List all items in a loadout owned by the caller. An empty loadout returns [].",
+                "description": "List all items in a loadout owned by the caller. An empty loadout returns []. Each item reports its gear's state and, for declined gear, the reason. An item whose registration was deleted keeps its snapshot and reports them only while it still names gear the caller may see.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2461,7 +2509,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Insert new manufacture with corresponding values",
+                "description": "Insert new manufacture with corresponding values. Requires a JWT issued with the admin audience. manufacture_is_archived is read-only: it is ignored when sent, a new maker is never archived, and only the archive route archives one.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2488,6 +2536,12 @@ const docTemplate = `{
                         "description": "status: success when all goes well",
                         "schema": {
                             "$ref": "#/definitions/models.Manufacture"
+                        }
+                    },
+                    "403": {
+                        "description": "admin privileges required",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
                         }
                     },
                     "default": {
@@ -2745,7 +2799,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Update manufacture identified by ID",
+                "description": "Update manufacture identified by ID. Requires a JWT issued with the admin audience. Only the name changes. manufacture_is_archived is read-only: it is ignored when sent, and only the archive route sets it. An unknown ID, or a maker that is not approved, is 404.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2783,6 +2837,18 @@ const docTemplate = `{
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "admin privileges required",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
                         "schema": {
                             "$ref": "#/definitions/models.Error"
                         }
@@ -2848,7 +2914,7 @@ const docTemplate = `{
         },
         "/api/v1/public/loadout/{slug}/items": {
             "get": {
-                "description": "List items for a public loadout by slug, with gear_name. An item without a current gear row is not listed. No authentication required.",
+                "description": "List items for a public loadout by slug, with gear_name. Only items of approved catalog gear are listed. An item whose gear is private, waiting, not approved or gone is left out (it stays in the owner's own loadout), and gear_name is read from the approved gear row, so a name that was never approved is not published. No authentication required.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2906,7 +2972,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Insert new top category with corresponding values. Requires a JWT issued with the admin audience. A new top category is not a container category unless top_category_is_container is true.",
+                "description": "Insert new top category with corresponding values. Requires a JWT issued with the admin audience. A new top category is not a container category unless top_category_is_container is true. top_category_is_archived is read-only: it is ignored when sent, a new top category is never archived, and only the archive route archives one.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3200,7 +3266,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Update top category identified by ID. Requires a JWT issued with the admin audience. top_category_is_container sets the container setting; absent or null leaves it unchanged.",
+                "description": "Update top category identified by ID. Requires a JWT issued with the admin audience. top_category_is_container sets the container setting; absent or null leaves it unchanged. top_category_is_archived is read-only: it is ignored when sent, and only the archive route sets it.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3315,7 +3381,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Creates gear that is not in the catalog yet (with a new maker if needed) and one registration of it owned by the caller, both or neither. catalog_state is required: \"catalog\" adds a contribution that only the caller sees until an admin approves it (an admin's own catalog gear is approved at once), \"private\" adds a private item that only the caller sees, admins included. Give exactly one of manufacture_id (an existing maker the caller can see) and new_manufacture_name (a maker created with the gear; it is visible only to the caller until an admin approves gear that uses it). gear_category_id is a sub-category; the top category is taken from it. gear_weight (whole grams, 1 to 2147483647) is optional and needs gear_weight_source (\"maker\" or \"weighed\"); \"weighed\" also becomes the registration's measured weight. closet_count (default 1) and max_container_weight are registration fields. The request never decides the owner or the state. An unknown or hidden maker or sub-category is 404, before a field error is 400. A name that looks like existing gear is not refused. The product code and own code fields of milestone E are not read yet.",
+                "description": "Creates gear that is not in the catalog yet (with a new maker if needed) and one registration of it owned by the caller, both or neither. catalog_state is required: \"catalog\" adds a contribution that only the caller sees until an admin approves it (an admin's own catalog gear is approved at once), \"private\" adds a private item that only the caller sees, admins included. Give exactly one of manufacture_id (an existing maker the caller can see) and new_manufacture_name (a maker created with the gear; it is visible only to the caller until an admin approves gear that uses it). gear_category_id is a sub-category; the top category is taken from it. gear_weight (whole grams, 1 to 2147483647) is optional and needs gear_weight_source (\"maker\" or \"weighed\"); \"weighed\" also becomes the registration's measured weight. closet_count (default 1) and max_container_weight are registration fields. The request never decides the owner or the state. An unknown maker, or another user's hidden one, is 404 (the same body for both), before a field error is 400; a gear_category_id that names no sub-category is 400, with the other field errors. The new gear newly assigns its maker, sub-category and top category: an archived maker, a sub-category that is archived, or one whose top category is archived is 409 (\"an archived maker or category cannot be newly assigned\"), after the 404 and 400 checks and before anything is created. A name that looks like existing gear is not refused. The product code and own code fields of milestone E are not read yet.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3352,6 +3418,12 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "an archived maker or category cannot be newly assigned",
                         "schema": {
                             "$ref": "#/definitions/models.Error"
                         }
@@ -3409,7 +3481,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Get user registeredgear spessific to ID",
+                "description": "Get user registeredgear spessific to ID. Only the owner can; anyone else gets 404, as for an unknown ID. It reports the gear's state for the owner (gear_catalog_state: approved, or private, waiting or not_approved for the owner's own gear) and gear_state_reason, the decline reason, null unless the state is not_approved.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3434,6 +3506,12 @@ const docTemplate = `{
                         "description": "desc",
                         "schema": {
                             "$ref": "#/definitions/models.UserGear"
+                        }
+                    },
+                    "404": {
+                        "description": "unknown registration, or one owned by someone else",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
                         }
                     }
                 }
@@ -3492,7 +3570,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Get a list a users gear",
+                "description": "Get a list a users gear. Only the caller's own registrations can be listed: another user's ID is 403. Each registration reports its gear's state for the owner (gear_catalog_state: approved, or private, waiting or not_approved for the owner's own gear) and gear_state_reason, the decline reason, null unless the state is not_approved.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3583,6 +3661,12 @@ const docTemplate = `{
                                     }
                                 }
                             ]
+                        }
+                    },
+                    "403": {
+                        "description": "another user's registrations",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
                         }
                     },
                     "default": {
@@ -3784,7 +3868,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Delete the caller's own account together with all of its registrations, container links, loadouts and loadout items, all or nothing. Other accounts are refused with 403, admins included.",
+                "description": "Delete the caller's own account together with all of its registrations, container links, loadouts and loadout items, all or nothing. The caller's unapproved catalog data goes with it: gear the caller created that is not approved (private, waiting or not approved), the caller's contribution closures, and makers the caller created that are still pending and used by no gear. Approved gear is catalog data and stays; only its creator is cleared. Other accounts are refused with 403, admins included, and so is the permanent admin's own account.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3809,6 +3893,18 @@ const docTemplate = `{
                         "description": "status: success when all goes well",
                         "schema": {
                             "$ref": "#/definitions/models.Status"
+                        }
+                    },
+                    "403": {
+                        "description": "another account, or the permanent admin",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "user not found",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
                         }
                     },
                     "default": {
@@ -4644,6 +4740,9 @@ const docTemplate = `{
                 "gear_size_definition": {
                     "type": "string"
                 },
+                "gear_state_reason": {
+                    "type": "string"
+                },
                 "gear_top_category_id": {
                     "type": "integer"
                 },
@@ -4852,7 +4951,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "gear_catalog_state": {
-                    "description": "The gear's state for the owner (ARS-001 section 3), read live like the\nnames and null where they are null: for an item whose registration was\ndeleted. GearStateReason is the decline reason, null unless the state is\n\"not_approved\".",
+                    "description": "The gear's state for the owner (ARS-001 section 3), read live. It is\nnull for an item whose registration was deleted when the gear it names\nno longer exists or is not the owner's to see (a historical snapshot);\nan item that still names the owner's visible gear reports it.\nGearStateReason is the decline reason, null unless the state is\n\"not_approved\".",
                     "type": "string",
                     "enum": [
                         "approved",
@@ -5058,7 +5157,7 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "gear_catalog_state": {
-                    "description": "The bag gear's state for the owner (ARS-001 section 3); null for Worn\nand Last minute.",
+                    "description": "The bag gear's state for the owner (ARS-001 section 3), and the decline\nreason when it is \"not_approved\"; both null for Worn and Last minute.",
                     "type": "string",
                     "enum": [
                         "approved",
@@ -5074,6 +5173,9 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "gear_name": {
+                    "type": "string"
+                },
+                "gear_state_reason": {
                     "type": "string"
                 },
                 "loadout_id": {

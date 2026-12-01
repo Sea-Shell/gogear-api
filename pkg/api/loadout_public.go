@@ -72,7 +72,7 @@ func GetPublicLoadout(c *gin.Context) {
 // GetPublicLoadoutItems returns items for a public loadout by slug.
 //
 //	@Summary		List public loadout items
-//	@Description	List items for a public loadout by slug, with gear_name. An item without a current gear row is not listed. No authentication required.
+//	@Description	List items for a public loadout by slug, with gear_name. Only items of approved catalog gear are listed. An item whose gear is private, waiting, not approved or gone is left out (it stays in the owner's own loadout), and gear_name is read from the approved gear row, so a name that was never approved is not published. No authentication required.
 //	@Tags			Loadouts
 //	@Accept			json
 //	@Produce		json
