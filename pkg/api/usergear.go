@@ -84,23 +84,32 @@ func ListUserGear(c *gin.Context) {
 	}
 	whereSQL := " WHERE " + strings.Join(where, " AND ")
 
+	// The count and the page are read from one snapshot, so a merge, replace
+	// or approval that commits between them cannot give a response whose
+	// total belongs to one state and whose page to another (BR-034, OC-002
+	// G-4). The filters read gear columns, so a merge into gear of another
+	// taxonomy is exactly what would otherwise tear them.
 	ctx := c.Request.Context()
 	var total int
-	if err := db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM user_gear_registrations ugr LEFT JOIN gear g ON g.gearId = ugr.gearId`+userGearCapabilityJoin+whereSQL, args...).Scan(&total); err != nil {
-		respondInternal(c, log, "count registrations", err)
-		return
-	}
-
-	rows, err := db.QueryContext(ctx,
-		`SELECT `+userGearColumns+` FROM user_gear_registrations ugr`+userGearCatalogJoins+userGearOwnLinkJoin+
-			whereSQL+` ORDER BY ugr.userGearRegistrationId LIMIT ? OFFSET ?`,
-		append(args, limit, int64(page-1)*int64(limit))...)
-	if err != nil {
-		respondInternal(c, log, "list registrations", err)
-		return
-	}
-	items, err := scanUserGearRows(rows)
+	var items []models.UserGear
+	err = readSnapshot(ctx, db, func(q sqlRunner) error {
+		if err := q.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM user_gear_registrations ugr LEFT JOIN gear g ON g.gearId = ugr.gearId`+userGearCapabilityJoin+whereSQL, args...).Scan(&total); err != nil {
+			return fmt.Errorf("count registrations: %w", err)
+		}
+		rows, err := q.QueryContext(ctx,
+			`SELECT `+userGearColumns+` FROM user_gear_registrations ugr`+userGearCatalogJoins+userGearOwnLinkJoin+
+				whereSQL+` ORDER BY ugr.userGearRegistrationId LIMIT ? OFFSET ?`,
+			append(args[:len(args):len(args)], limit, int64(page-1)*int64(limit))...)
+		if err != nil {
+			return fmt.Errorf("list registrations: %w", err)
+		}
+		items, err = scanUserGearRows(rows)
+		if err != nil {
+			return fmt.Errorf("list registrations: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
 		respondInternal(c, log, "list registrations", err)
 		return

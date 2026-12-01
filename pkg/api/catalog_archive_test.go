@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // Archive of shared makers, sub-categories and top categories (ADR-005 D-8,
@@ -849,9 +850,13 @@ func TestArchive_RefusalOrder(t *testing.T) {
 	// new-gear: a maker B cannot see (A's pending maker) with an archived sub-category is 404.
 	expectStatus(t, w.env.Do(http.MethodPut, "/api/v1/usergear/new-gear", w.tokB, map[string]any{
 		"gear_name": "zz-order", "manufacture_id": aMaker, "gear_category_id": w.k, "catalog_state": "private"}), http.StatusNotFound)
-	// ... and a missing sub-category with an archived maker is 404 too.
+	// ... and a missing sub-category with an archived maker is invalid input:
+	// 400, not the 404 of a hidden target and not the archive 409 (BR-032 AC-1).
 	expectStatus(t, w.env.Do(http.MethodPut, "/api/v1/usergear/new-gear", w.tokB, map[string]any{
-		"gear_name": "zz-order", "manufacture_id": w.m, "gear_category_id": 987654, "catalog_state": "private"}), http.StatusNotFound)
+		"gear_name": "zz-order", "manufacture_id": w.m, "gear_category_id": 987654, "catalog_state": "private"}), http.StatusBadRequest)
+	// A missing sub-category with a hidden maker is still the maker's 404.
+	expectStatus(t, w.env.Do(http.MethodPut, "/api/v1/usergear/new-gear", w.tokB, map[string]any{
+		"gear_name": "zz-order", "manufacture_id": aMaker, "gear_category_id": 987654, "catalog_state": "private"}), http.StatusNotFound)
 	// A field error is 400 before the archive 409.
 	expectStatus(t, w.env.Do(http.MethodPut, "/api/v1/usergear/new-gear", w.tokB, map[string]any{
 		"gear_name": " ", "manufacture_id": w.m, "gear_category_id": w.cat, "catalog_state": "private"}), http.StatusBadRequest)
@@ -880,9 +885,15 @@ func TestArchive_RefusalOrder(t *testing.T) {
 
 // ---- T-D40 ------------------------------------------------------------------
 
-// T-D40: the database guard backs the API up when an archive commits between
-// the API check and the write.
-func TestArchive_GuardBacksUpTheCheckOnTheAdminUpdate(t *testing.T) {
+// T-D40: the admin gear update checks the archive flags, reads the stored
+// references and writes in one BEGIN IMMEDIATE transaction, so an archive
+// cannot commit between the check and the write. An archive started at that
+// exact point waits for the update, which therefore sees the entry as it was
+// when the request began: 200 and the new reference stored, and the archive
+// then succeeds (a later assignment is refused, T-D37). The database guard
+// (TestArchive_DirectWritesAreRefusedByTheDatabase) stays as the second line
+// for writers outside this path.
+func TestArchive_AnArchiveCannotLandBetweenTheCheckAndTheAdminUpdate(t *testing.T) {
 	w := newArchWorld(t)
 	m := archKinds[0].make(w, "zz-race-m").id
 	k := archKinds[1].make(w, "zz-race-k").id
@@ -890,54 +901,112 @@ func TestArchive_GuardBacksUpTheCheckOnTheAdminUpdate(t *testing.T) {
 
 	for _, tc := range []struct {
 		name  string
-		table string // the column whose read marks the statement after the API check
-		col   string
-		path  string
+		kind  archKind
+		id    int64
 		body  any
-		arch  func()
-		check func() bool
+		check func() bool // the update was written
 	}{
-		{"maker", "manufacture", "manufactureArchived", fmt.Sprintf("/api/v1/gear/%d/update", g), map[string]any{"gear_manufacture_id": m},
-			func() { archKinds[0].mustArchive(w, m) }, func() bool { return w.storedRefs(g).maker == 1 }},
-		{"sub-category", "gear_category", "categoryArchived", fmt.Sprintf("/api/v1/gear/%d/update", g), map[string]any{"gear_category_id": k},
-			func() { archKinds[1].mustArchive(w, k) }, func() bool { return w.storedRefs(g).cat == w.cat }},
+		{"maker", archKinds[0], m, map[string]any{"gear_manufacture_id": m}, func() bool { return w.storedRefs(g).maker == m }},
+		{"sub-category", archKinds[1], k, map[string]any{"gear_category_id": k}, func() bool { return w.storedRefs(g).cat == k }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			before := w.tablesSkipping(tc.table, tc.col)
 			// The API check reads the archive column when its statement is
 			// prepared; the write's statement, which compiles the guard
 			// trigger, reads it a second time. Archive on that second read:
 			// after the check passed, before the write.
 			var reads atomic.Int32
-			fired := false
+			var fired atomic.Bool
+			archived := make(chan int, 1)
 			h := func(table, column string) {
-				if table == tc.table && column == tc.col && reads.Add(1) == 2 && !fired {
-					fired = true
-					tc.arch()
+				if table == tc.kind.table && column == tc.kind.flagCol && reads.Add(1) == 2 && fired.CompareAndSwap(false, true) {
+					go func() {
+						code, _ := w.archive(tc.kind, tc.id, w.tokC)
+						archived <- code
+					}()
 				}
 			}
 			readHook.Store(&h)
 			t.Cleanup(func() { readHook.Store(nil) })
 
-			r := w.env.Do(http.MethodPost, tc.path, w.tokC, tc.body)
+			r := w.env.Do(http.MethodPost, fmt.Sprintf("/api/v1/gear/%d/update", g), w.tokC, tc.body)
 			readHook.Store(nil)
-			if !fired {
+			if !fired.Load() {
 				t.Fatal("the seam did not fire: the write statement no longer reads the archive column after the API check")
 			}
-			expectStatus(t, r, http.StatusConflict)
-			if !strings.Contains(r.Body.String(), archivedMessage) {
-				t.Errorf("body %s, want the fixed archive message", r.Body.String())
-			}
+			expectStatus(t, r, http.StatusOK)
 			if !tc.check() {
-				t.Error("the refused update wrote the gear row")
+				t.Error("the update that passed its check was not written")
 			}
-			if n := w.env.Logs.FilterMessage(guardLogMessage).Len(); n == 0 {
-				t.Error("the guard refusal was not logged")
+			if code := <-archived; code != http.StatusOK {
+				t.Errorf("the archive that waited for the update = %d, want 200", code)
 			}
-			after := w.tablesSkipping(tc.table, tc.col)
-			sameTables(t, "the refused update", before, after)
+			if !tc.kind.archived(w, tc.id) {
+				t.Error("the waiting archive was lost")
+			}
+			if n := w.env.Logs.FilterMessage(guardLogMessage).Len(); n != 0 {
+				t.Errorf("the database guard fired %d times: the check and the write were not one unit", n)
+			}
 			w.env.Logs.TakeAll()
+			// Back to base for the next case.
+			w.env.mustExec(`UPDATE gear SET gearManufactureId = 1, gearCategoryId = ? WHERE gearId = ?`, w.cat, g)
 		})
+	}
+}
+
+// A reference the request sends back unchanged is never a new assignment,
+// even when the stored value and its archive flag change while the request is
+// in flight (OC-002 G-6 with ADR-005 D-8). Gear uses maker 1; the request
+// sends maker B. At the first archive check, another admin sets B on the gear
+// and archives B. Serialized, the request either ran first (B was not archived
+// when it was assigned) or ran after (B is the stored value, so nothing is
+// newly assigned): 200 either way. Reading the stored references and writing
+// in separate statements could instead compare B with the stale stored value
+// and refuse it as a new assignment of an archived maker.
+//
+// The competing admin is waited for, bounded, at the seam so that a handler
+// without the transaction has seen it commit before it checks; with the
+// transaction the competing admin waits for the lock and the outcome is the
+// same whatever the wait.
+func TestArchive_AnUnchangedReferenceIsNotRefusedWhenItChangesInFlight(t *testing.T) {
+	w := newArchWorld(t)
+	b := archKinds[0].make(w, "zz-inflight-m").id
+	g := w.adminGear("zz-inflight-gear", refs{w.top, w.cat, 1})
+
+	var fired atomic.Bool
+	finished := make(chan struct{})
+	var setCode, archiveCode int
+	onFirstRead(t, "manufacture", "manufactureArchived", func() {
+		fired.Store(true)
+		go func() {
+			defer close(finished)
+			// The other admin: assign B (allowed, B is not archived), then archive it.
+			res := w.env.Do(http.MethodPost, fmt.Sprintf("/api/v1/gear/%d/update", g), w.tokC, map[string]any{"gear_manufacture_id": b})
+			setCode = res.Code
+			archiveCode, _ = w.archive(archKinds[0], b, w.tokC)
+		}()
+		select {
+		case <-finished:
+		case <-time.After(300 * time.Millisecond):
+		}
+	})
+
+	r := w.env.Do(http.MethodPost, fmt.Sprintf("/api/v1/gear/%d/update", g), w.tokC, map[string]any{"gear_manufacture_id": b})
+	if !fired.Load() {
+		t.Fatal("the seam did not fire: the archive check no longer reads the archive column")
+	}
+	<-finished
+	expectStatus(t, r, http.StatusOK)
+	if setCode != http.StatusOK || archiveCode != http.StatusOK {
+		t.Errorf("the other admin got %d and %d, want 200 and 200", setCode, archiveCode)
+	}
+	if got := w.storedRefs(g).maker; got != b {
+		t.Errorf("gear uses maker %d, want %d", got, b)
+	}
+	if !archKinds[0].archived(w, b) {
+		t.Error("the archive of the maker was lost")
+	}
+	if n := w.env.Logs.FilterMessage(guardLogMessage).Len(); n != 0 {
+		t.Errorf("the database guard fired %d times", n)
 	}
 }
 

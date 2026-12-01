@@ -165,75 +165,80 @@ func catalogID(c *gin.Context, param string) (int64, bool) {
 // apply runs the update and answers: 404 when no row has the path ID (checked
 // first, as for every other resource), then 400 when the body ID conflicts
 // with the path or the body names no field, 500 on database errors, else 200.
+//
+// The target check, the reference checks (including the stored references
+// that decide what is "newly assigned", ADR-005 D-8) and the write run in one
+// BEGIN IMMEDIATE transaction. A concurrent archive, reference change or
+// delete therefore cannot land between the stored-reference read and the
+// write: an unchanged reference is judged against the state it is written
+// over, and a changed one against the archive flags it is written under. The
+// archive triggers of 000013 stay as the second guard for writers that do
+// not use this path.
 func (u *catalogUpdate) apply(c *gin.Context, id int64, bodyID *int64) {
 	log := c.MustGet("logger").(*zap.SugaredLogger)
 	db := c.MustGet("db").(*sql.DB)
 
 	approved := catalogRowApproved(u.table)
-	var exists bool
-	if err := db.QueryRow(fmt.Sprintf("SELECT EXISTS(SELECT 1 FROM %s WHERE %s = ? AND %s)", u.table, u.idColumn, approved), id).Scan(&exists); err != nil {
-		log.Error(err.Error())
-		c.JSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-		return
-	}
-	if !exists {
-		c.JSON(http.StatusNotFound, models.Error{Error: "not found"})
-		return
-	}
+	ctx := c.Request.Context()
+	err := inTx(ctx, db, func(tx *sql.Tx) error {
+		var exists bool
+		if err := tx.QueryRowContext(ctx, fmt.Sprintf("SELECT EXISTS(SELECT 1 FROM %s WHERE %s = ? AND %s)", u.table, u.idColumn, approved), id).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return errCatalogNotFound
+		}
 
-	// Provisional default P-2 (BR-017 AC-2): a body ID that differs from the
-	// path is refused; a matching or absent one has no effect of its own.
-	if bodyID != nil && *bodyID != id {
-		c.JSON(http.StatusBadRequest, models.Error{Error: "ID in body does not match ID in path"})
-		return
-	}
-	if len(u.set) == 0 {
-		c.JSON(http.StatusBadRequest, models.Error{Error: "no updatable fields in request body"})
-		return
-	}
-	if u.refsApproved != nil {
-		ok, err := u.refsApproved(c.Request.Context(), db)
+		// Provisional default P-2 (BR-017 AC-2): a body ID that differs from the
+		// path is refused; a matching or absent one has no effect of its own.
+		if bodyID != nil && *bodyID != id {
+			return badRequest("ID in body does not match ID in path")
+		}
+		if len(u.set) == 0 {
+			return badRequest("no updatable fields in request body")
+		}
+		if u.refsApproved != nil {
+			ok, err := u.refsApproved(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return errInvalidReferenceOp
+			}
+		}
+		if u.assignable != nil {
+			if err := u.assignable(ctx, tx); err != nil {
+				return err
+			}
+		}
+		query := fmt.Sprintf("UPDATE %s SET %s WHERE %s = ? AND %s", u.table, strings.Join(u.set, ", "), u.idColumn, approved)
+		res, err := tx.ExecContext(ctx, query, append(u.values, id)...)
 		if err != nil {
-			log.Error(err.Error())
-			c.JSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-			return
+			return err
 		}
-		if !ok {
-			c.JSON(http.StatusBadRequest, models.Error{Error: errInvalidReference.Error()})
-			return
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
 		}
-	}
-	if u.assignable != nil {
-		if err := u.assignable(c.Request.Context(), db); err != nil {
+		if n == 0 {
+			return errCatalogNotFound
+		}
+		return nil
+	})
+	switch {
+	case err == nil:
+		c.JSON(http.StatusOK, map[string]string{"status": "success"})
+	case respondArchivedAssignmentViolation(c, err):
+	case isForeignKeyViolation(err):
+		c.JSON(http.StatusBadRequest, models.Error{Error: errInvalidReference.Error()})
+	default:
+		if errors.As(err, new(*opError)) {
 			respondCatalogRefusal(c, err)
 			return
 		}
-	}
-	query := fmt.Sprintf("UPDATE %s SET %s WHERE %s = ? AND %s", u.table, strings.Join(u.set, ", "), u.idColumn, approved)
-	res, err := db.Exec(query, append(u.values, id)...)
-	if err != nil {
-		if respondArchivedAssignmentViolation(c, err) {
-			return
-		}
-		if isForeignKeyViolation(err) {
-			c.JSON(http.StatusBadRequest, models.Error{Error: errInvalidReference.Error()})
-			return
-		}
 		log.Error(err.Error())
 		c.JSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-		return
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		log.Error(err.Error())
-		c.JSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-		return
-	}
-	if n == 0 {
-		c.JSON(http.StatusNotFound, models.Error{Error: "not found"})
-		return
-	}
-	c.JSON(http.StatusOK, map[string]string{"status": "success"})
 }
 
 // deleteCatalogRow deletes the approved gear in the path in a transaction and
