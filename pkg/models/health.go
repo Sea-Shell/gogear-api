@@ -6,4 +6,6 @@ type Health struct {
 	Name          string `json:"name"`
 	Updated       string `json:"updated"`
 	Documentation string `json:"documentation"`
+	// Version is the running build's release tag, or "dev" (BR-039).
+	Version string `json:"version"`
 }
