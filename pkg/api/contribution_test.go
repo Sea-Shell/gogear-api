@@ -47,7 +47,7 @@ const (
 
 // STAND-IN for the review route: approving keeps creator and review round.
 func (w *coWorld) approve(id int64, at string) {
-	w.env.mustExec(`UPDATE gear SET gearCatalogState = 'approved', gearStateChangedAt = ? WHERE gearId = ?`, at, id)
+	w.env.mustExec(`UPDATE gear SET gearCatalogState = 'approved', gearStateChangedAt = ?, gearContributedName = gearName WHERE gearId = ?`, at, id)
 }
 
 // STAND-IN for the review route: declining keeps the round and sets the reason.

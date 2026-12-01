@@ -85,7 +85,9 @@ type FullGear struct {
 }
 
 // GearListItem represents a gear list item. GearCatalogState is "approved" for
-// every item except the caller's own unapproved gear (ARS-001 section 3).
+// every item except the caller's own unapproved gear (ARS-001 section 3), and
+// GearStateReason is the decline reason of that gear, null unless the state is
+// "not_approved" (BR-002 AC-3, BR-034 AC-1).
 type GearListItem struct {
 	GearID                int64  `json:"gear_id" db:"gear.gearId"`
 	GearTopCategoryID     int64  `json:"gear_top_category_id" db:"gear.gearTopCategoryId"`
@@ -104,7 +106,8 @@ type GearListItem struct {
 	CategoryName          string `json:"category_name" db:"gear_category.categoryName"`
 	CategoryTopCategoryID int64  `json:"category_top_category_id" db:"gear_category.categoryTopCategoryId"`
 
-	GearCatalogState string `json:"gear_catalog_state" db:"gear.gearCatalogState" enums:"approved,private,waiting,not_approved"`
+	GearCatalogState string  `json:"gear_catalog_state" db:"gear.gearCatalogState" enums:"approved,private,waiting,not_approved"`
+	GearStateReason  *string `json:"gear_state_reason" db:"CASE WHEN gear.gearCatalogState = 'not_approved' THEN gear.gearStateReason END"`
 }
 
 // Measurement represents a measurement value with its unit.

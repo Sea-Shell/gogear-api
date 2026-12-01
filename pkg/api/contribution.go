@@ -83,7 +83,7 @@ func loadContributionSource(ctx context.Context, q sqlRunner, gearID, caller int
 // ListContributions lists the caller's own contributions and their outcomes
 //
 //	@Summary		List my contributions
-//	@Description	The caller's own contributions and how each stands: waiting, approved, not approved (with the admin's reason) or merged (with the gear it was merged into, whose name is kept even if that gear is deleted later). A merged contribution has gear_id null and gear_name as contributed. Private items, gear an admin added directly and contributions withdrawn by replacing are not listed. Nobody else's contributions are ever listed, admins included. Newest state change first.
+//	@Description	The caller's own contributions and how each stands: waiting, approved, not approved (with the admin's reason) or merged (with the gear it was merged into, whose name is kept even if that gear is deleted later). A merged contribution has gear_id null and gear_name as contributed. An approved contribution keeps the name it had when it was approved, whatever an admin renames the gear to later. Private items, gear an admin added directly and contributions withdrawn by replacing are not listed. Nobody else's contributions are ever listed, admins included. Newest state change first.
 //	@Security		BearerAuth
 //	@Tags			Contributions
 //	@Produce		json
@@ -96,10 +96,12 @@ func ListContributions(c *gin.Context) {
 
 	// One statement, so the rows of both sources describe one state of the
 	// database. Gear rows: round >= 1 is "was a contribution" (ADR-005 D-1),
-	// whatever the creator's role. Closures: merged only (BR-034 AC-1 does not
-	// list withdrawals). The last column only breaks ties.
+	// whatever the creator's role; the name is the one frozen at approval, so a
+	// later admin rename does not change it (waiting and declined rows can only
+	// be renamed by their creator, so theirs is current). Closures: merged only
+	// (BR-034 AC-1 does not list withdrawals). The last column only breaks ties.
 	rows, err := db.QueryContext(c.Request.Context(),
-		`SELECT g.gearId, g.gearName, g.gearCatalogState,
+		`SELECT g.gearId, COALESCE(g.gearContributedName, g.gearName), g.gearCatalogState,
 		        CASE WHEN g.gearCatalogState = 'not_approved' THEN g.gearStateReason END,
 		        g.gearStateChangedAt, NULL, NULL, g.gearId
 		 FROM gear g WHERE g.gearCreatorUserId = ? AND g.gearReviewRound >= 1

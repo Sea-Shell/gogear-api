@@ -160,8 +160,8 @@ func (w *clWorld) aKeeps() string {
 // ---- the defining tests --------------------------------------------------------
 
 // BR-033 AC-3 and AC-8's spirit, ADR-005 D-1: the stored rows of every table
-// are the same after an approval except the gear row's state and time and the
-// maker's state. The round, creator and weight stay, nothing of A's
+// are the same after an approval except the gear row's state, time and
+// contributed name (written once, BR-034 AC-1) and the maker's state. The round, creator and weight stay, nothing of A's
 // registrations or loadout changes, and the gear and its maker become visible
 // to everyone through the ordinary reads.
 func TestApproveContribution_RowDiffAndVisibility(t *testing.T) {
@@ -173,7 +173,7 @@ func TestApproveContribution_RowDiffAndVisibility(t *testing.T) {
 		t.Fatalf("setup: %+v", got)
 	}
 	w.ageStateChange()
-	before := w.decisionSnapshot([]string{"gearCatalogState", "gearStateChangedAt"}, []string{"manufactureState"})
+	before := w.decisionSnapshot([]string{"gearCatalogState", "gearStateChangedAt", "gearContributedName"}, []string{"manufactureState"})
 	keeps := w.aKeeps()
 	publicBefore := w.publicItems()
 	regsBefore := w.registrationGears(w.a)
@@ -183,12 +183,19 @@ func TestApproveContribution_RowDiffAndVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sameTables(t, "after the approval", before, w.decisionSnapshot([]string{"gearCatalogState", "gearStateChangedAt"}, []string{"manufactureState"}))
+	sameTables(t, "after the approval", before, w.decisionSnapshot([]string{"gearCatalogState", "gearStateChangedAt", "gearContributedName"}, []string{"manufactureState"}))
 	got := w.stored(w.x, w.makerX)
 	if got.State != "approved" || got.Reason != nil || got.Round != 1 || got.Maker != "approved" {
 		t.Errorf("stored = %+v, want approved, no reason, round 1, maker approved", got)
 	}
 	decidedJustNow(t, got.Moved)
+	var contributed *string
+	if err := w.env.DB.QueryRow(`SELECT gearContributedName FROM gear WHERE gearId = ?`, w.x).Scan(&contributed); err != nil {
+		t.Fatal(err)
+	}
+	if contributed == nil || *contributed != "zz-cl-x" {
+		t.Errorf("contributed name after the approval = %v, want the name at approval, zz-cl-x", contributed)
+	}
 	if reply.GearID == nil || *reply.GearID != w.x || reply.GearCatalogState != "approved" || reply.GearStateReason != nil {
 		t.Errorf("reply = %+v, want gear %d approved without a reason", reply, w.x)
 	}

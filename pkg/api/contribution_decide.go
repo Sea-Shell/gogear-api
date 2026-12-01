@@ -86,6 +86,15 @@ func approveContribution(ctx context.Context, tx *sql.Tx, gearID int64) (models.
 	if err := leaveWaiting(ctx, tx, gearID, "approved", nil); err != nil {
 		return models.Gear{}, err
 	}
+	// The name the contributor gave, as it stands at the approval, is what the
+	// contributor's list keeps showing after an admin renames the gear
+	// (BR-034 AC-1). The column is written once; the 000013 trigger refuses a
+	// later change.
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE gear SET gearContributedName = gearName
+		 WHERE gearId = ? AND gearCatalogState = 'approved' AND gearContributedName IS NULL`, gearID); err != nil {
+		return models.Gear{}, fmt.Errorf("keep contributed name: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE manufacture SET manufactureState = 'approved'
 		 WHERE manufactureState = 'pending'

@@ -48,6 +48,16 @@ ALTER TABLE gear ADD COLUMN gearCreatedAt TEXT;        -- NULL for the gear that
 ALTER TABLE gear ADD COLUMN gearWeightSource TEXT
     CHECK (gearWeightSource IN ('maker','weighed'));   -- as given by the creator
 
+-- The name a contribution had when an admin approved it, so the contributor's
+-- list (BR-034 AC-1) keeps showing the name as contributed after an admin
+-- renames the approved gear. NULL until approval and for all gear that existed
+-- before this migration (none of it was a contribution). Only an approved
+-- contribution (round >= 1) can hold one; trg_gear_contributed_name_frozen
+-- below stops any later change.
+ALTER TABLE gear ADD COLUMN gearContributedName TEXT
+    CHECK (gearContributedName IS NULL
+           OR (gearCatalogState = 'approved' AND gearReviewRound >= 1));
+
 -- 2. Makers: a contribution's or private item's new maker is 'pending'.
 ALTER TABLE manufacture ADD COLUMN manufactureCreatorUserId INTEGER REFERENCES users(userId) ON DELETE SET NULL;
 ALTER TABLE manufacture ADD COLUMN manufactureState TEXT NOT NULL DEFAULT 'approved'
@@ -135,6 +145,16 @@ WHEN NOT (
          AND NEW.gearReviewRound = OLD.gearReviewRound))
 BEGIN
     SELECT RAISE(ABORT, 'gear review round must advance by one exactly when gear enters waiting');
+END;
+
+-- 5a. gearContributedName is written once, when the contribution is approved,
+--    and never changed or cleared afterwards, so no later rename of the gear
+--    (or any other write) can change what the contributor is shown.
+CREATE TRIGGER trg_gear_contributed_name_frozen
+BEFORE UPDATE OF gearContributedName ON gear
+WHEN OLD.gearContributedName IS NOT NULL AND NEW.gearContributedName IS NOT OLD.gearContributedName
+BEGIN
+    SELECT RAISE(ABORT, 'the contributed name of approved gear cannot change');
 END;
 
 -- 5b. Legacy references to rows that do not exist (a registration or detached

@@ -772,8 +772,10 @@ func TestOwnerReads_ProjectStateAndReason(t *testing.T) {
 		t.Errorf("items = %d, want 3", len(full.Items))
 	}
 
-	// An item whose registration was deleted keeps a snapshot and reports no
-	// live state, as it reports no live names.
+	// An item whose registration was deleted keeps its snapshot, and, while it
+	// still names the owner's own hidden gear, reports that gear's state and
+	// reason like any other owner projection (BR-002 AC-3, BR-034 AC-1;
+	// TestOwnerDetachedItems_StateOnlyForTheSameVisibleGear covers the rest).
 	expectStatus(t, w.env.Do(http.MethodDelete, fmt.Sprintf("/api/v1/usergear/registration/%d/delete", regD), w.tokA, nil), http.StatusOK)
 	r = w.env.Do(http.MethodGet, fmt.Sprintf("/api/v1/loadout/%d/item/list", lo), w.tokA, nil)
 	expectStatus(t, r, http.StatusOK)
@@ -784,10 +786,18 @@ func TestOwnerReads_ProjectStateAndReason(t *testing.T) {
 		Reason2 *string `json:"detached_reason"`
 	}
 	decodeJSON(t, r, &items)
+	detached := 0
 	for _, it := range items {
-		if it.Reason2 != nil && (it.State != nil || it.Reason != nil) {
-			t.Errorf("registration-deleted item reports live state: %+v", it)
+		if it.Reason2 == nil {
+			continue
 		}
+		detached++
+		if it.Gear != hiddenDeclinedName || it.State == nil || *it.State != "not_approved" || it.Reason == nil || *it.Reason != hiddenDeclineReason {
+			t.Errorf("registration-deleted item of the owner's declined gear = %+v, want its state and reason", it)
+		}
+	}
+	if detached != 1 {
+		t.Errorf("registration-deleted items = %d, want 1", detached)
 	}
 }
 

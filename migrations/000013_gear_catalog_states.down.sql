@@ -1,5 +1,5 @@
--- Reverses 000013. Lossy: creators, review rounds, decline reasons, weight
--- sources and every closure row are discarded. Not on the release path; the
+-- Reverses 000013. Lossy: creators, review rounds, decline reasons, contributed
+-- names, weight sources and every closure row are discarded. Not on the release path; the
 -- supported rollback is the pre-migration backup (ADR-006).
 --
 -- Refuses while any gear is not approved or any maker is pending. Dropping the
@@ -30,6 +30,7 @@ DROP TRIGGER trg_category_archive_insert;
 DROP TRIGGER trg_gear_archive_update;
 DROP TRIGGER trg_gear_archive_insert;
 DROP TRIGGER trg_gear_review_round;
+DROP TRIGGER trg_gear_contributed_name_frozen;
 DROP TRIGGER trg_registration_gear_visible_update;
 DROP TRIGGER trg_registration_gear_visible_insert;
 DROP TABLE gear_contribution_closures;
@@ -44,6 +45,8 @@ ALTER TABLE gear_top_category DROP COLUMN topCategoryArchived;
 ALTER TABLE manufacture DROP COLUMN manufactureState;
 ALTER TABLE manufacture DROP COLUMN manufactureCreatorUserId;
 
+-- gearContributedName first: its CHECK reads the state and the round.
+ALTER TABLE gear DROP COLUMN gearContributedName;
 ALTER TABLE gear DROP COLUMN gearWeightSource;
 ALTER TABLE gear DROP COLUMN gearCreatedAt;
 ALTER TABLE gear DROP COLUMN gearStateChangedAt;

@@ -160,10 +160,22 @@ func LoadoutListByUser(db *sql.DB, userID int64) (*[]models.Loadout, error) {
 	return &loadouts, nil
 }
 
+// itemGearOwnerVisible holds when the item's current gear row exists and is
+// the owner's to see: the gear of a registration (always), approved gear, or
+// the owner's own unapproved gear. It decides when an item reports the gear's
+// state and decline reason (BR-002 AC-3, BR-034 AC-1, BR-037 AC-3). An item
+// whose registration was deleted keeps its snapshot (BR-030 AC-1) and reports
+// the state only while it still names that same gear row and the owner may see
+// it; a gear row that is gone, or that belongs to someone else's unapproved
+// gear, is a historical snapshot and reports no state and no reason.
+const itemGearOwnerVisible = `(g.gearId IS NOT NULL AND (li.registrationId IS NOT NULL
+	OR g.gearCatalogState = 'approved' OR g.gearCreatorUserId = lo.userId))`
+
 // itemSelect is the one read of a loadout item (ARS-001 section 3). Names and
 // the catalog weight are live from the current gear (the registration's gear,
 // or detachedGearId for a legacy item); an item whose registration was
-// deleted shows its snapshot name and no other live gear value. Weights come
+// deleted shows its snapshot name and no other live gear value, apart from the
+// state and reason of the gear it still names (itemGearOwnerVisible). Weights come
 // from the loadout_item_weight view, the only definition of them. The
 // registration's own weight and count are live and null when the item has no
 // registration (the LEFT JOIN finds nothing). consumable is the item's own
@@ -179,9 +191,10 @@ const itemSelect = `SELECT li.loadoutItemId, li.loadoutId,
 	CASE WHEN li.detachedReason = 'registration_deleted' THEN NULL WHEN g.gearWeight > 0 THEN g.gearWeight END,
 	iw.unitWeight, COALESCE(iw.weightSource, 'none'),
 	r.measuredWeight, r.measuredWeightSource, r.closetCount, li.consumable,
-	CASE WHEN li.detachedReason = 'registration_deleted' THEN NULL ELSE g.gearCatalogState END,
-	CASE WHEN li.detachedReason = 'registration_deleted' THEN NULL WHEN g.gearCatalogState = 'not_approved' THEN g.gearStateReason END
+	CASE WHEN ` + itemGearOwnerVisible + ` THEN g.gearCatalogState END,
+	CASE WHEN ` + itemGearOwnerVisible + ` AND g.gearCatalogState = 'not_approved' THEN g.gearStateReason END
 FROM loadout_items li
+LEFT JOIN loadouts lo ON lo.loadoutId = li.loadoutId
 LEFT JOIN user_gear_registrations r ON r.userGearRegistrationId = li.registrationId
 LEFT JOIN gear g ON g.gearId = COALESCE(r.gearId, li.detachedGearId)
 LEFT JOIN manufacture m ON m.manufactureId = g.gearManufactureId

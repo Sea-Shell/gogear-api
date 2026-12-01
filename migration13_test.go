@@ -305,6 +305,48 @@ func TestMigration13GearColumnRules(t *testing.T) {
 	mustExec(t, db, `UPDATE manufacture SET manufactureState = 'approved' WHERE manufactureName = 'new maker'`)           // becomes approved with the gear
 }
 
+// BR-034 AC-1: gearContributedName is the name an approved contribution had at
+// approval. It is NULL for every pre-existing row, only an approved
+// contribution (round >= 1) can hold one, and once written it never changes or
+// clears (trg_gear_contributed_name_frozen), whatever else is updated.
+func TestMigration13ContributedName(t *testing.T) {
+	db := loadoutV13DB(t)
+	if n := scalar[int](t, db, `SELECT COUNT(*) FROM gear WHERE gearContributedName IS NOT NULL`); n != 0 {
+		t.Fatalf("%d gear rows have a contributed name straight after the migration", n)
+	}
+	set := func(id int64, v string) error {
+		_, err := db.Exec(`UPDATE gear SET gearContributedName = `+v+` WHERE gearId = ?`, id)
+		return err
+	}
+	// Only an approved contribution can hold one.
+	for name, id := range map[string]int64{
+		"an approved row that was never a contribution": 1,
+		"a private item":          addGear(t, db, "p", "private", 1, 0),
+		"a waiting contribution":  addGear(t, db, "w", "waiting", 1, 1),
+		"a declined contribution": addGear(t, db, "d", "not_approved", 1, 1),
+	} {
+		if err := set(id, `'x'`); err == nil || !strings.Contains(err.Error(), "CHECK") {
+			t.Errorf("%s accepted a contributed name: %v", name, err)
+		}
+	}
+	// It is written once, at approval, and then frozen.
+	id := addGear(t, db, "contribution", "waiting", 1, 1)
+	mustExec(t, db, `UPDATE gear SET gearCatalogState = 'approved', gearContributedName = gearName WHERE gearId = ?`, id)
+	if got := scalar[string](t, db, `SELECT gearContributedName FROM gear WHERE gearId = ?`, id); got != "contribution" {
+		t.Errorf("contributed name = %q", got)
+	}
+	mustExec(t, db, `UPDATE gear SET gearName = 'renamed by an admin' WHERE gearId = ?`, id)
+	mustExec(t, db, `UPDATE gear SET gearContributedName = 'contribution' WHERE gearId = ?`, id) // unchanged value is not a change
+	for _, v := range []string{`'forged'`, `NULL`, `''`} {
+		if err := set(id, v); err == nil || !strings.Contains(err.Error(), "contributed name") {
+			t.Errorf("changing it to %s = %v, want the guard", v, err)
+		}
+	}
+	if got := scalar[string](t, db, `SELECT gearContributedName || '|' || gearName FROM gear WHERE gearId = ?`, id); got != "contribution|renamed by an admin" {
+		t.Errorf("names after the rename and the refused writes = %q", got)
+	}
+}
+
 // ADR-005 D-1 and D-7, ARS-001 trg_gear_review_round.
 func TestMigration13ReviewRoundTrigger(t *testing.T) {
 	db := loadoutV13DB(t)
@@ -750,7 +792,8 @@ func TestMigration13DownRestoresVersion12Shape(t *testing.T) {
 	migrateTo(t, db, 13)
 	// Approved data that only version 13 knows: a contribution and a closure.
 	mustExec(t, db, `UPDATE gear SET gearCreatorUserId = 1, gearWeightSource = 'maker', gearCreatedAt = 'x' WHERE gearId = 1`)
-	addGear(t, db, "approved contribution", "approved", 1, 2)
+	contributed := addGear(t, db, "approved contribution", "approved", 1, 2)
+	mustExec(t, db, `UPDATE gear SET gearContributedName = 'as contributed' WHERE gearId = ?`, contributed)
 	mustExec(t, db, `INSERT INTO gear_contribution_closures (sourceGearId, contributorUserId, outcome, closedAt) VALUES (50, 1, 'withdrawn', 'x')`)
 	mustExec(t, db, `INSERT INTO manufacture (manufactureName, manufactureCreatorUserId) VALUES ('m2', 1)`)
 
@@ -763,7 +806,7 @@ func TestMigration13DownRestoresVersion12Shape(t *testing.T) {
 		t.Fatal("down left the database dirty")
 	}
 	for tbl, cols := range map[string][]string{
-		"gear":              {"gearCreatorUserId", "gearCatalogState", "gearReviewRound", "gearStateReason", "gearStateChangedAt", "gearCreatedAt", "gearWeightSource"},
+		"gear":              {"gearCreatorUserId", "gearCatalogState", "gearReviewRound", "gearStateReason", "gearStateChangedAt", "gearCreatedAt", "gearWeightSource", "gearContributedName"},
 		"manufacture":       {"manufactureCreatorUserId", "manufactureState", "manufactureArchived"},
 		"gear_category":     {"categoryArchived"},
 		"gear_top_category": {"topCategoryArchived"},

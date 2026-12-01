@@ -258,7 +258,7 @@ func requireCapableBag(ctx context.Context, q sqlRunner, bagRegistration *int64)
 // ListLoadoutItems lists all items in a loadout.
 //
 //	@Summary		List loadout items
-//	@Description	List all items in a loadout owned by the caller. An empty loadout returns [].
+//	@Description	List all items in a loadout owned by the caller. An empty loadout returns []. Each item reports its gear's state and, for declined gear, the reason. An item whose registration was deleted keeps its snapshot and reports them only while it still names gear the caller may see.
 //	@Security		BearerAuth
 //	@Tags			Loadouts
 //	@Accept			json

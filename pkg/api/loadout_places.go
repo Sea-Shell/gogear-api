@@ -36,7 +36,7 @@ const placeSelect = `SELECT p.placeId, p.loadoutId, p.placeKind, p.closed, p.reg
 	g.gearId, g.gearName, cap.isContainer = 1, r.maxContainerWeight,
 	CASE WHEN g.gearWeight > 0 THEN g.gearWeight END,
 	w.unitWeight, w.weightSource, r.measuredWeight, r.measuredWeightSource, p.parentPlaceId, p.position,
-	g.gearCatalogState
+	g.gearCatalogState, CASE WHEN g.gearCatalogState = 'not_approved' THEN g.gearStateReason END
 FROM loadout_places p
 LEFT JOIN user_gear_registrations r ON r.userGearRegistrationId = p.registrationId
 LEFT JOIN gear g ON g.gearId = r.gearId
@@ -51,7 +51,7 @@ func scanLoadoutPlace(r rowScanner) (*models.LoadoutPlace, error) {
 	if err := r.Scan(&p.PlaceID, &p.LoadoutID, &p.PlaceKind, &p.Closed, &p.UsergearRegistrationID,
 		&p.GearID, &p.GearName, &p.GearIsContainer, &p.MaxContainerWeight, &p.CatalogWeight,
 		&p.UnitWeight, &p.WeightSource, &p.MeasuredWeight, &p.MeasuredWeightSource, &p.ParentPlaceID, &p.Position,
-		&p.GearCatalogState); err != nil {
+		&p.GearCatalogState, &p.GearStateReason); err != nil {
 		return nil, err
 	}
 	return &p, nil
