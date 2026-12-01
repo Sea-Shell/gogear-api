@@ -265,6 +265,23 @@ func UpdateContribution(c *gin.Context) {
 			return errContributionClosed
 		}
 
+		// A changed maker, sub-category or top category is a new assignment
+		// and must not be archived (ADR-005 D-8); keeping a stored one is not.
+		// The top category follows the sub-category, so it is compared too.
+		assigned := catalogReferences{maker: u.makerID}
+		if u.categoryID != nil {
+			assigned.category, assigned.topCategory = u.categoryID, &topCategoryID
+		}
+		if assigned.maker != nil || assigned.category != nil {
+			stored, err := storedGearReferences(ctx, tx, gearID)
+			if err != nil {
+				return err
+			}
+			if err := refuseArchivedAssignment(ctx, tx, assigned.changedFrom(&stored)); err != nil {
+				return err
+			}
+		}
+
 		set, args := []string{}, []any{}
 		add := func(column string, value any) {
 			set = append(set, column+" = ?")

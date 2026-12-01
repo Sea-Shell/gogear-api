@@ -87,12 +87,15 @@ func (f *catalogFixture) writes() []struct{ name, method, path, body string } {
 		{"manufacture insert", http.MethodPut, "/api/v1/manufacture/insert", `{"manufacture_name":"evil"}`},
 		{"manufacture update", http.MethodPost, fmt.Sprintf("/api/v1/manufacture/%d/update", f.man), `{"manufacture_name":"evil"}`},
 		{"manufacture delete", http.MethodDelete, fmt.Sprintf("/api/v1/manufacture/%d/delete", f.man), ""},
+		{"manufacture archive", http.MethodPost, fmt.Sprintf("/api/v1/manufacture/%d/archive", f.man), ""},
 		{"topCategory insert", http.MethodPut, "/api/v1/topCategory/insert", `{"top_category_name":"evil"}`},
 		{"topCategory update", http.MethodPost, fmt.Sprintf("/api/v1/topCategory/%d/update", f.top), `{"top_category_name":"evil"}`},
 		{"topCategory delete", http.MethodDelete, fmt.Sprintf("/api/v1/topCategory/%d/delete", f.top), ""},
+		{"topCategory archive", http.MethodPost, fmt.Sprintf("/api/v1/topCategory/%d/archive", f.top), ""},
 		{"category insert", http.MethodPut, "/api/v1/category/insert", `{"category_top_category_id":1,"category_name":"evil"}`},
 		{"category update", http.MethodPost, fmt.Sprintf("/api/v1/category/%d/update", f.cat), `{"category_name":"evil"}`},
 		{"category delete", http.MethodDelete, fmt.Sprintf("/api/v1/category/%d/delete", f.cat), ""},
+		{"category archive", http.MethodPost, fmt.Sprintf("/api/v1/category/%d/archive", f.cat), ""},
 	}
 }
 
@@ -158,21 +161,20 @@ func TestCatalog_AdminWritesSucceed(t *testing.T) {
 	if n := f.env.Count("gear", "gearName = 'renamed'"); n != 1 {
 		t.Fatalf("gear not renamed")
 	}
-	// The inserts above created rows that reference the fixture's category,
-	// manufacturer and top category; they would block the deletes (409).
-	if _, err := f.env.DB.Exec(`DELETE FROM gear WHERE gearName = 'new'`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.env.DB.Exec(`DELETE FROM gear_category WHERE categoryName = 'New'`); err != nil {
-		t.Fatal(err)
+	// Gear can be deleted; makers, sub-categories and top categories are
+	// archived and never deleted (ADR-005 D-8).
+	w := f.env.Do(http.MethodDelete, fmt.Sprintf("/api/v1/gear/%d/delete", f.gear), f.adminTok, nil)
+	expectStatus(t, w, http.StatusOK)
+	if strings.Contains(w.Body.String(), "0xc") {
+		t.Errorf("response exposes a pointer: %s", w.Body.String())
 	}
 	for _, p := range []string{
-		fmt.Sprintf("/api/v1/gear/%d/delete", f.gear),
-		fmt.Sprintf("/api/v1/category/%d/delete", f.cat),
-		fmt.Sprintf("/api/v1/manufacture/%d/delete", f.man),
-		fmt.Sprintf("/api/v1/topCategory/%d/delete", f.top),
+		fmt.Sprintf("/api/v1/category/%d", f.cat),
+		fmt.Sprintf("/api/v1/manufacture/%d", f.man),
+		fmt.Sprintf("/api/v1/topCategory/%d", f.top),
 	} {
-		w := f.env.Do(http.MethodDelete, p, f.adminTok, nil)
+		expectStatus(t, f.env.Do(http.MethodDelete, p+"/delete", f.adminTok, nil), http.StatusConflict)
+		w := f.env.Do(http.MethodPost, p+"/archive", f.adminTok, nil)
 		expectStatus(t, w, http.StatusOK)
 		if strings.Contains(w.Body.String(), "0xc") {
 			t.Errorf("response exposes a pointer: %s", w.Body.String())
@@ -270,6 +272,10 @@ func TestCatalog_UnknownTargetIs404(t *testing.T) {
 	} {
 		expectStatus(t, f.env.Do(http.MethodPost, "/api/v1/"+res.prefix+"/9999/update", f.adminTok, res.body), http.StatusNotFound)
 		expectStatus(t, f.env.Do(http.MethodDelete, "/api/v1/"+res.prefix+"/9999/delete", f.adminTok, nil), http.StatusNotFound)
+		if res.prefix != "gear" {
+			expectStatus(t, f.env.Do(http.MethodPost, "/api/v1/"+res.prefix+"/9999/archive", f.adminTok, nil), http.StatusNotFound)
+			expectStatus(t, f.env.Do(http.MethodPost, "/api/v1/"+res.prefix+"/abc/archive", f.adminTok, nil), http.StatusBadRequest)
+		}
 		expectStatus(t, f.env.Do(http.MethodPost, "/api/v1/"+res.prefix+"/abc/update", f.adminTok, res.body), http.StatusBadRequest)
 		expectStatus(t, f.env.Do(http.MethodPost, fmt.Sprintf("/api/v1/%s/%d/update", res.prefix, map[string]int64{"gear": f.gear, "manufacture": f.man, "topCategory": f.top, "category": f.cat}[res.prefix]), f.adminTok, `{`), http.StatusBadRequest)
 	}

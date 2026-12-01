@@ -37,8 +37,11 @@ func RequireAdmin() gin.HandlerFunc {
 
 // RegisterCatalogRoutes wires the gear, manufacture, top category and category
 // endpoints onto the given group (normally /api/v1, behind the JWT middleware).
-// Reads are open to every authenticated user; create, update and delete go
-// through RequireAdmin (BR-001). main and the authorization tests share this.
+// Reads are open to every authenticated user; create, update, archive and
+// delete go through RequireAdmin (BR-001). The delete routes of makers,
+// sub-categories and top categories stay registered but never delete: they
+// refuse, and the archive routes retire an entry instead (ADR-005 D-8).
+// main and the authorization tests share this.
 func RegisterCatalogRoutes(v1 *gin.RouterGroup) {
 	gear := v1.Group("/gear")
 	gear.GET("/list", ListGear)
@@ -55,6 +58,7 @@ func RegisterCatalogRoutes(v1 *gin.RouterGroup) {
 	topAdmin := top.Group("", RequireAdmin())
 	topAdmin.POST("/:topCategory/update", UpdateTopCategory)
 	topAdmin.DELETE("/:topCategory/delete", DeleteTopCategory)
+	topAdmin.POST("/:topCategory/archive", ArchiveTopCategory)
 	topAdmin.PUT("/insert", InsertTopCategory)
 
 	cat := v1.Group("/category")
@@ -63,6 +67,7 @@ func RegisterCatalogRoutes(v1 *gin.RouterGroup) {
 	catAdmin := cat.Group("", RequireAdmin())
 	catAdmin.POST("/:category/update", UpdateCategory)
 	catAdmin.DELETE("/:category/delete", DeleteCategory)
+	catAdmin.POST("/:category/archive", ArchiveCategory)
 	catAdmin.PUT("/insert", InsertCategory)
 
 	man := v1.Group("/manufacture")
@@ -71,6 +76,7 @@ func RegisterCatalogRoutes(v1 *gin.RouterGroup) {
 	manAdmin := man.Group("", RequireAdmin())
 	manAdmin.POST("/:manufacture/update", UpdateManufacture)
 	manAdmin.DELETE("/:manufacture/delete", DeleteManufature)
+	manAdmin.POST("/:manufacture/archive", ArchiveManufacture)
 	manAdmin.PUT("/insert", InsertManufacture)
 }
 
@@ -86,10 +92,15 @@ type catalogUpdate struct {
 	// approved catalog data, which is answered as an unknown reference
 	// (OC-002 G-3).
 	refsApproved func(ctx context.Context, q sqlRunner) (bool, error)
+	// assignable, when set, runs after refsApproved and before the write. It
+	// answers 400 for a named sub-category or top category that does not
+	// exist and 409 for an archived one that the write newly assigns (ADR-005
+	// D-8). A trigger refusal at the write itself gets the same 409.
+	assignable func(ctx context.Context, q sqlRunner) error
 }
 
 // catalogRowApproved is the condition on the target row of an admin catalog
-// update or delete by ID (ADR-005 D-2): gear and makers that are not approved
+// update or gear delete by ID (ADR-005 D-2): gear and makers that are not approved
 // are answered 404, exactly as for an unknown ID (OC-002 G-1), the admin's own
 // included, because they are not catalog data (BR-037 AC-8). Categories and
 // top categories have no such state.
@@ -130,6 +141,9 @@ var errInvalidReference = errors.New("a referenced record does not exist")
 // catalogInsertFailed answers a failed catalog insert: 400 when a referenced
 // record (top category, category, manufacturer) does not exist, else 500.
 func catalogInsertFailed(c *gin.Context, log *zap.SugaredLogger, err error) {
+	if respondArchivedAssignmentViolation(c, err) {
+		return
+	}
 	if isForeignKeyViolation(err) {
 		c.JSON(http.StatusBadRequest, models.Error{Error: errInvalidReference.Error()})
 		return
@@ -189,9 +203,18 @@ func (u *catalogUpdate) apply(c *gin.Context, id int64, bodyID *int64) {
 			return
 		}
 	}
+	if u.assignable != nil {
+		if err := u.assignable(c.Request.Context(), db); err != nil {
+			respondCatalogRefusal(c, err)
+			return
+		}
+	}
 	query := fmt.Sprintf("UPDATE %s SET %s WHERE %s = ? AND %s", u.table, strings.Join(u.set, ", "), u.idColumn, approved)
 	res, err := db.Exec(query, append(u.values, id)...)
 	if err != nil {
+		if respondArchivedAssignmentViolation(c, err) {
+			return
+		}
 		if isForeignKeyViolation(err) {
 			c.JSON(http.StatusBadRequest, models.Error{Error: errInvalidReference.Error()})
 			return
@@ -213,14 +236,16 @@ func (u *catalogUpdate) apply(c *gin.Context, id int64, bodyID *int64) {
 	c.JSON(http.StatusOK, map[string]string{"status": "success"})
 }
 
-// deleteCatalogRow deletes one row by path ID in a transaction and reports its
-// name. It reads only the name, so NULL in other columns cannot break it, and
-// answers 404 when no row has the ID.
-func deleteCatalogRow(c *gin.Context, table, idColumn, nameColumn, param, label string) {
+// deleteCatalogRow deletes the approved gear in the path in a transaction and
+// reports its name. It is for gear only: makers, sub-categories and top
+// categories are archived, never deleted (ADR-005 D-8). It reads only the
+// name, so NULL in other columns cannot break it, and answers 404 when no
+// approved gear has the ID (hidden gear is not found, as for an unknown ID).
+func deleteCatalogRow(c *gin.Context) {
 	log := c.MustGet("logger").(*zap.SugaredLogger)
 	db := c.MustGet("db").(*sql.DB)
 
-	id, ok := catalogID(c, param)
+	id, ok := catalogID(c, "gear")
 	if !ok {
 		return
 	}
@@ -237,10 +262,9 @@ func deleteCatalogRow(c *gin.Context, table, idColumn, nameColumn, param, label 
 	}
 	defer tx.Rollback()
 
-	// Gear and makers that are not approved are not found, as for an unknown ID.
-	approved := catalogRowApproved(table)
+	approved := catalogRowApproved("gear")
 	var name string
-	err = tx.QueryRow(fmt.Sprintf("SELECT %s FROM %s WHERE %s = ? AND %s", nameColumn, table, idColumn, approved), id).Scan(&name)
+	err = tx.QueryRow("SELECT gearName FROM gear WHERE gearId = ? AND "+approved, id).Scan(&name)
 	if errors.Is(err, sql.ErrNoRows) {
 		c.JSON(http.StatusNotFound, models.Error{Error: "not found"})
 		return
@@ -251,19 +275,16 @@ func deleteCatalogRow(c *gin.Context, table, idColumn, nameColumn, param, label 
 	}
 	// Deleting gear erases the proof of how a review round ended: capture it
 	// for the review decisions in flight before this transaction writes
-	// (ADR-005 D-7). Makers and categories are not part of that evidence.
-	if table == "gear" {
-		if err := erasureRegistryOf(c).captureGearDeletion(c.Request.Context(), tx, id); err != nil {
-			fail(err)
-			return
-		}
+	// (ADR-005 D-7).
+	if err := erasureRegistryOf(c).captureGearDeletion(c.Request.Context(), tx, id); err != nil {
+		fail(err)
+		return
 	}
-	res, err := tx.Exec(fmt.Sprintf("DELETE FROM %s WHERE %s = ? AND %s", table, idColumn, approved), id)
+	res, err := tx.Exec("DELETE FROM gear WHERE gearId = ? AND "+approved, id)
 	if isForeignKeyViolation(err) {
-		// Catalog rows are referenced without ON DELETE CASCADE (gear by
-		// registrations and loadout items, categories and manufacturers by
-		// gear): the row stays, and the admin is told why.
-		c.JSON(http.StatusConflict, models.Error{Error: fmt.Sprintf("%s with ID %d is still referenced by other records and cannot be deleted", label, id)})
+		// Gear is referenced by registrations and loadout items without ON
+		// DELETE CASCADE: the row stays, and the admin is told why.
+		c.JSON(http.StatusConflict, models.Error{Error: fmt.Sprintf("Gear with ID %d is still referenced by other records and cannot be deleted", id)})
 		return
 	}
 	if err != nil {
@@ -282,7 +303,7 @@ func deleteCatalogRow(c *gin.Context, table, idColumn, nameColumn, param, label 
 		return
 	}
 
-	msg := fmt.Sprintf("success! %s with ID %d and name %s was deleted", label, id, name)
+	msg := fmt.Sprintf("success! Gear with ID %d and name %s was deleted", id, name)
 	log.Info(msg)
 	c.JSON(http.StatusOK, map[string]string{"status": msg})
 }

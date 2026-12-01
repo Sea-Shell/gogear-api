@@ -25,6 +25,10 @@ DROP TABLE m13_down_guard;
 
 -- DROP COLUMN refuses a column that an index, trigger or table still names,
 -- and a column that another column's CHECK reads must go after that column.
+DROP TRIGGER trg_category_archive_update;
+DROP TRIGGER trg_category_archive_insert;
+DROP TRIGGER trg_gear_archive_update;
+DROP TRIGGER trg_gear_archive_insert;
 DROP TRIGGER trg_gear_review_round;
 DROP TRIGGER trg_registration_gear_visible_update;
 DROP TRIGGER trg_registration_gear_visible_insert;
@@ -32,6 +36,11 @@ DROP TABLE gear_contribution_closures;
 DROP INDEX idx_gear_creator;
 DROP INDEX idx_gear_catalog_state;
 
+-- manufactureArchived first: its CHECK reads manufactureState. Archive flags
+-- are discarded without a refusal: an archived entry exposes nothing.
+ALTER TABLE manufacture DROP COLUMN manufactureArchived;
+ALTER TABLE gear_category DROP COLUMN categoryArchived;
+ALTER TABLE gear_top_category DROP COLUMN topCategoryArchived;
 ALTER TABLE manufacture DROP COLUMN manufactureState;
 ALTER TABLE manufacture DROP COLUMN manufactureCreatorUserId;
 

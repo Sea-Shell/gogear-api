@@ -71,7 +71,7 @@ func GetTopCategory(c *gin.Context) {
 }
 
 // @Summary		List top categories
-// @Description	Get a list of top category items
+// @Description	Get a list of top category items. Archived top categories are left out (single reads still return them, with top_category_is_archived).
 // @Security		BearerAuth
 // @Tags			Top Category
 // @Accept			json
@@ -138,9 +138,11 @@ func ListTopCategory(c *gin.Context) {
 		params = append(params, category)
 	}
 
-	whereClause := ""
+	// Archived top categories are never offered (ADR-005 D-8): the count and
+	// the page share this filter.
+	whereClause := " WHERE gear_top_category.topCategoryArchived = 0"
 	if len(conditions) > 0 {
-		whereClause = " WHERE " + strings.Join(conditions, " OR ")
+		whereClause += " AND (" + strings.Join(conditions, " OR ") + ")"
 	}
 
 	baseCountQuery := "SELECT COUNT(*) FROM gear_top_category"
@@ -323,6 +325,9 @@ func InsertTopCategory(c *gin.Context) {
 	}
 
 	payload.TopCategoryIcon = normalizeTopCategoryIcon(payload.TopCategoryIcon)
+	// top_category_is_archived is read-only: a new top category is never
+	// archived, whatever the body says (ADR-005 D-8).
+	payload.TopCategoryIsArchived = false
 
 	normalizedPayload, err := json.Marshal(payload)
 	if err != nil {
@@ -341,18 +346,35 @@ func InsertTopCategory(c *gin.Context) {
 	c.JSON(http.StatusOK, map[string]string{"status": "success"})
 }
 
-// @Summary		Delete topCategory with ID
-// @Description	Delete topCategory with corresponding ID value
+// @Summary		Delete topCategory with ID (never deletes)
+// @Description	A top category is archived, never deleted: every known top category is refused with 409 and nothing changes, whether or not gear or sub-categories use it. An unknown ID is 404. Requires a JWT issued with the admin audience. Use the archive route.
 // @Security		BearerAuth
 // @Tags			Top Category
 // @Accept			json
 // @Produce		json
-// @Param			topCategory	path		int				true	"Unique ID of topCategory you want to update"
-// @Success		200			{object}	models.Status	"status: success when all goes well"
-// @Failure		default		{object}	models.Error
-// @Failure		409		{object}	models.Error
+// @Param			topCategory	path		int	true	"Unique ID of topCategory"
+// @Failure		400		{object}	models.Error
+// @Failure		403		{object}	models.Error	"admin privileges required"
+// @Failure		404		{object}	models.Error
+// @Failure		409		{object}	models.Error	"makers, categories and top categories cannot be deleted; archive them instead"
+// @Failure		default	{object}	models.Error
 // @Router			/api/v1/topCategory/{topCategory}/delete [delete]
 func DeleteTopCategory(c *gin.Context) {
-	c.Header("Content-Type", "application/json")
-	deleteCatalogRow(c, "gear_top_category", "topCategoryId", "topCategoryName", "topCategory", "Top category")
+	deleteRefusedHandler(archivableTopCategory)(c)
+}
+
+// @Summary		Archive topCategory with ID
+// @Description	Archives a top category: gear and sub-categories keep it and still report it, but it is left out of the top category list, sub-categories under it are left out of the category list, and neither it nor a sub-category under it can be newly assigned (409). Its sub-categories are not archived themselves. The answer does not depend on what uses it. Archiving an archived top category is 200 again. A body is ignored. Nothing restores an archived top category. Requires a JWT issued with the admin audience.
+// @Security		BearerAuth
+// @Tags			Top Category
+// @Produce		json
+// @Param			topCategory	path		int	true	"Unique ID of topCategory you want to archive"
+// @Success		200		{object}	models.Status	"status: success"
+// @Failure		400		{object}	models.Error
+// @Failure		403		{object}	models.Error	"admin privileges required"
+// @Failure		404		{object}	models.Error
+// @Failure		default	{object}	models.Error
+// @Router			/api/v1/topCategory/{topCategory}/archive [post]
+func ArchiveTopCategory(c *gin.Context) {
+	archiveHandler(archivableTopCategory)(c)
 }

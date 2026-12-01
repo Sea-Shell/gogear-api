@@ -419,6 +419,12 @@ func respondUserGearError(c *gin.Context, log interface{ Errorf(string, ...any) 
 		c.IndentedJSON(oe.status, models.Error{Error: oe.msg})
 		return
 	}
+	// The archive trigger of 000013 refused a write whose API check passed
+	// (an archive committed in between, or a path missed the check): the
+	// same 409, logged (ADR-005 D-8).
+	if respondArchivedAssignmentViolation(c, err) {
+		return
+	}
 	respondInternal(c, log, "registration operation failed", err)
 }
 

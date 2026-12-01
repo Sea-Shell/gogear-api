@@ -9,4 +9,7 @@ type GearTopCategory struct {
 	// Absent or null on create means false; absent or null on update means
 	// unchanged.
 	TopCategoryIsContainer bool `json:"top_category_is_container" db:"topCategoryIsContainer"`
+	// TopCategoryIsArchived is read-only: no body field sets or clears it; the
+	// archive route does (ADR-005 D-8).
+	TopCategoryIsArchived bool `json:"top_category_is_archived" db:"topCategoryArchived" readonly:"true"`
 }

@@ -13,11 +13,12 @@
 -- Not idempotent: a replay on a migrated database fails on the first
 -- statement and changes nothing.
 --
--- Deliberately not here (ARS-001 section 2.3, "Not in 000013"): any outcome
--- or schema for a fresh admin decision on another user's declined, merged or
--- withdrawn contribution (Loom 26789a61), and any change to the references
--- from gear to manufacture, gear_category or gear_top_category or to the
--- delete behavior of those tables (Loom 8b62ea71). This migration is not
+-- Deliberately not here (ARS-001 section 2.3, "Not in 000013"): any schema
+-- for a fresh admin decision on another user's declined, merged or withdrawn
+-- contribution (ADR-005 D-7 step 7 uses the existing rows), any change to the
+-- references from gear to manufacture, gear_category or gear_top_category,
+-- and any restore, cascade or reference count for archived entries (D-8
+-- adds only the archive flags and triggers below). This migration is not
 -- frozen until milestone D merges.
 
 -- 1. Gear. gearCreatorUserId first: gearCatalogState's CHECK reads it, and
@@ -49,6 +50,19 @@ ALTER TABLE manufacture ADD COLUMN manufactureCreatorUserId INTEGER REFERENCES u
 ALTER TABLE manufacture ADD COLUMN manufactureState TEXT NOT NULL DEFAULT 'approved'
     CHECK (manufactureState IN ('approved','pending')
            AND (manufactureState = 'approved' OR manufactureCreatorUserId IS NOT NULL));
+
+-- 2b. ADR-005 D-8 (BR-001 AC-9): shared makers, sub-categories and top
+--    categories are archived instead of deleted. 0 for every existing row;
+--    nothing in the schema or the API clears the flag. manufactureArchived
+--    comes after manufactureState because its CHECK reads it: only an approved
+--    maker can be archived.
+ALTER TABLE manufacture ADD COLUMN manufactureArchived INTEGER NOT NULL DEFAULT 0
+    CHECK (manufactureArchived IN (0,1)
+           AND (manufactureArchived = 0 OR manufactureState = 'approved'));
+ALTER TABLE gear_category ADD COLUMN categoryArchived INTEGER NOT NULL DEFAULT 0
+    CHECK (categoryArchived IN (0,1));
+ALTER TABLE gear_top_category ADD COLUMN topCategoryArchived INTEGER NOT NULL DEFAULT 0
+    CHECK (topCategoryArchived IN (0,1));
 
 -- 3. The closure row of a merged or replaced contribution (ADR-005 D-4 step 5).
 --    sourceGearId is the deleted gear.gearId; it has no foreign key because
@@ -118,4 +132,59 @@ WHEN NOT (
          AND NEW.gearReviewRound = OLD.gearReviewRound))
 BEGIN
     SELECT RAISE(ABORT, 'gear review round must advance by one exactly when gear enters waiting');
+END;
+
+-- 6. ADR-005 D-8: the database repeats the API's assignment rule. A write
+--    "newly assigns" a reference when it creates the row or changes the stored
+--    value; an archived maker, an archived top category, and a sub-category
+--    that is archived or whose top category is archived, must not be newly
+--    assigned. Comparing NEW with OLD (IS NOT: NULL-safe) lets an unchanged
+--    reference pass, so renaming gear that keeps an archived entry works and
+--    so does every state change (approve, decline, submit, merge, replace),
+--    which writes none of these columns. A reference to a missing row is not
+--    these triggers' case: foreign keys and the API's checks answer it. The
+--    API checks first and answers 409; a message reaching a handler means a
+--    path forgot the check or an archive committed in between.
+CREATE TRIGGER trg_gear_archive_insert
+BEFORE INSERT ON gear
+WHEN EXISTS (SELECT 1 FROM manufacture WHERE manufactureId = NEW.gearManufactureId AND manufactureArchived = 1)
+  OR EXISTS (SELECT 1 FROM gear_top_category WHERE topCategoryId = NEW.gearTopCategoryId AND topCategoryArchived = 1)
+  OR EXISTS (SELECT 1 FROM gear_category c
+             WHERE c.categoryId = NEW.gearCategoryId
+               AND (c.categoryArchived = 1
+                    OR EXISTS (SELECT 1 FROM gear_top_category t
+                               WHERE t.topCategoryId = c.categoryTopCategoryId AND t.topCategoryArchived = 1)))
+BEGIN
+    SELECT RAISE(ABORT, 'archived catalog entry cannot be newly assigned');
+END;
+
+CREATE TRIGGER trg_gear_archive_update
+BEFORE UPDATE OF gearManufactureId, gearCategoryId, gearTopCategoryId ON gear
+WHEN (NEW.gearManufactureId IS NOT OLD.gearManufactureId
+      AND EXISTS (SELECT 1 FROM manufacture WHERE manufactureId = NEW.gearManufactureId AND manufactureArchived = 1))
+  OR (NEW.gearTopCategoryId IS NOT OLD.gearTopCategoryId
+      AND EXISTS (SELECT 1 FROM gear_top_category WHERE topCategoryId = NEW.gearTopCategoryId AND topCategoryArchived = 1))
+  OR (NEW.gearCategoryId IS NOT OLD.gearCategoryId
+      AND EXISTS (SELECT 1 FROM gear_category c
+                  WHERE c.categoryId = NEW.gearCategoryId
+                    AND (c.categoryArchived = 1
+                         OR EXISTS (SELECT 1 FROM gear_top_category t
+                                    WHERE t.topCategoryId = c.categoryTopCategoryId AND t.topCategoryArchived = 1))))
+BEGIN
+    SELECT RAISE(ABORT, 'archived catalog entry cannot be newly assigned');
+END;
+
+CREATE TRIGGER trg_category_archive_insert
+BEFORE INSERT ON gear_category
+WHEN EXISTS (SELECT 1 FROM gear_top_category WHERE topCategoryId = NEW.categoryTopCategoryId AND topCategoryArchived = 1)
+BEGIN
+    SELECT RAISE(ABORT, 'archived catalog entry cannot be newly assigned');
+END;
+
+CREATE TRIGGER trg_category_archive_update
+BEFORE UPDATE OF categoryTopCategoryId ON gear_category
+WHEN NEW.categoryTopCategoryId IS NOT OLD.categoryTopCategoryId
+ AND EXISTS (SELECT 1 FROM gear_top_category WHERE topCategoryId = NEW.categoryTopCategoryId AND topCategoryArchived = 1)
+BEGIN
+    SELECT RAISE(ABORT, 'archived catalog entry cannot be newly assigned');
 END;

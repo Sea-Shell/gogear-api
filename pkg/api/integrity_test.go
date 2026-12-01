@@ -55,13 +55,16 @@ func newIntFixture(t *testing.T) *intFixture {
 	return f
 }
 
+// Gear that is still referenced is 409 "still referenced" and changes nothing.
+// A maker, sub-category or top category is never deleted: the fixed 409 names
+// the archive (ADR-005 D-8), and the full set of its cases is T-D32 to T-D35.
 func TestCatalogDelete_StillReferencedIs409AndChangesNothing(t *testing.T) {
 	f := newIntFixture(t)
-	for _, tc := range []struct{ name, path string }{
-		{"gear (registered and in a loadout)", fmt.Sprintf("/api/v1/gear/%d/delete", f.gear)},
-		{"category (used by gear)", fmt.Sprintf("/api/v1/category/%d/delete", f.cat)},
-		{"manufacturer (used by gear)", fmt.Sprintf("/api/v1/manufacture/%d/delete", f.man)},
-		{"top category (used by gear)", fmt.Sprintf("/api/v1/topCategory/%d/delete", f.top)},
+	for _, tc := range []struct{ name, path, message string }{
+		{"gear (registered and in a loadout)", fmt.Sprintf("/api/v1/gear/%d/delete", f.gear), "still referenced"},
+		{"category (used by gear)", fmt.Sprintf("/api/v1/category/%d/delete", f.cat), "archive them instead"},
+		{"manufacturer (used by gear)", fmt.Sprintf("/api/v1/manufacture/%d/delete", f.man), "archive them instead"},
+		{"top category (used by gear)", fmt.Sprintf("/api/v1/topCategory/%d/delete", f.top), "archive them instead"},
 	} {
 		// The manufacturer seeded by the fixture is unused by the seeded gear
 		// (it uses manufacturer 1), so reference it first.
@@ -73,7 +76,7 @@ func TestCatalogDelete_StillReferencedIs409AndChangesNothing(t *testing.T) {
 		before := f.env.catalogSnapshot()
 		w := f.env.Do(http.MethodDelete, tc.path, f.adminTok, nil)
 		expectStatus(t, w, http.StatusConflict)
-		if !strings.Contains(w.Body.String(), "still referenced") {
+		if !strings.Contains(w.Body.String(), tc.message) {
 			t.Errorf("%s: message does not explain the conflict: %s", tc.name, w.Body.String())
 		}
 		if f.env.catalogSnapshot() != before {
@@ -88,7 +91,11 @@ func TestCatalogDelete_StillReferencedIs409AndChangesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectStatus(t, f.env.Do(http.MethodDelete, fmt.Sprintf("/api/v1/gear/%d/delete", f.gear), f.adminTok, nil), http.StatusOK)
-	expectStatus(t, f.env.Do(http.MethodDelete, fmt.Sprintf("/api/v1/category/%d/delete", f.cat), f.adminTok, nil), http.StatusOK)
+	// An unused category is still not deleted.
+	expectStatus(t, f.env.Do(http.MethodDelete, fmt.Sprintf("/api/v1/category/%d/delete", f.cat), f.adminTok, nil), http.StatusConflict)
+	if f.env.Count("gear_category", "categoryId = ?", f.cat) != 1 {
+		t.Fatal("refused category delete removed the row")
+	}
 }
 
 func TestCatalogWrites_UnknownReferenceIs400(t *testing.T) {

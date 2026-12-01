@@ -446,15 +446,31 @@ func InsertGear(c *gin.Context) {
 	// publish its name (OC-002 G-3). An unknown maker gets the same answer.
 	var named struct {
 		ManufactureID int64 `json:"gear_manufacture_id"`
+		CategoryID    int64 `json:"gear_category_id"`
+		TopCategoryID int64 `json:"gear_top_category_id"`
 	}
 	if json.Unmarshal(data, &named) == nil {
-		approved, err := makerApproved(c.Request.Context(), db, named.ManufactureID)
+		ctx := c.Request.Context()
+		approved, err := makerApproved(ctx, db, named.ManufactureID)
 		if err != nil {
 			catalogInsertFailed(c, log, err)
 			return
 		}
 		if !approved {
 			c.JSON(http.StatusBadRequest, models.Error{Error: errInvalidReference.Error()})
+			return
+		}
+		// A new gear row newly assigns all three references (ADR-005 D-8).
+		// A missing sub-category or top category is 400 first, so the answer
+		// does not depend on whether the foreign key or the archive trigger
+		// would have fired; an archived one is 409.
+		assigned := catalogReferences{maker: &named.ManufactureID, category: &named.CategoryID, topCategory: &named.TopCategoryID}
+		if err := requireExistingTaxonomy(ctx, db, assigned); err != nil {
+			respondCatalogRefusal(c, err)
+			return
+		}
+		if err := refuseArchivedAssignment(ctx, db, assigned); err != nil {
+			respondCatalogRefusal(c, err)
 			return
 		}
 	}
@@ -520,6 +536,26 @@ func UpdateGear(c *gin.Context) {
 			return makerApproved(ctx, q, makerID)
 		}
 	}
+	// Each reference the body sends with a value that differs from the stored
+	// one is newly assigned and must not be archived (ADR-005 D-8); sending
+	// the stored value back is not an assignment. A missing sub-category or
+	// top category is 400 before that.
+	if body.ManufactureID != nil || body.CategoryID != nil || body.TopCategoryID != nil {
+		sent := catalogReferences{maker: body.ManufactureID, category: body.CategoryID, topCategory: body.TopCategoryID}
+		u.assignable = func(ctx context.Context, q sqlRunner) error {
+			if err := requireExistingTaxonomy(ctx, q, sent); err != nil {
+				return err
+			}
+			stored, err := storedGearReferences(ctx, q, id)
+			if isNoRows(err) {
+				return errCatalogNotFound // deleted since the target check
+			}
+			if err != nil {
+				return err
+			}
+			return refuseArchivedAssignment(ctx, q, sent.changedFrom(&stored))
+		}
+	}
 	for _, f := range []struct {
 		column string
 		value  any
@@ -558,5 +594,5 @@ func UpdateGear(c *gin.Context) {
 //	@Router			/api/v1/gear/{gear}/delete [delete]
 func DeleteGear(c *gin.Context) {
 	c.Header("Content-Type", "application/json")
-	deleteCatalogRow(c, "gear", "gearId", "gearName", "gear", "Gear")
+	deleteCatalogRow(c)
 }

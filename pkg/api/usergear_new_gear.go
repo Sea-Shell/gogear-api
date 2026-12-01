@@ -262,6 +262,12 @@ func InsertNewGear(c *gin.Context) {
 		if f.err != nil {
 			return badRequest(f.err.Error())
 		}
+		// A new gear row newly assigns its maker, sub-category and top
+		// category; none may be archived (ADR-005 D-8). A new maker is pending
+		// and cannot be archived. Nothing is created before this passes.
+		if err := refuseArchivedAssignment(ctx, tx, catalogReferences{maker: f.makerID, category: f.categoryID, topCategory: &topCategoryID}); err != nil {
+			return err
+		}
 
 		// What the gear becomes (ADR-005 D-1), from the caller's role and the
 		// explicit choice only.

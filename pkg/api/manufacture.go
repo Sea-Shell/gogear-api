@@ -2,6 +2,7 @@ package endpoints
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
@@ -76,7 +77,7 @@ func GetManufacture(c *gin.Context) {
 }
 
 // @Summary		List manufacture
-// @Description	Get a list of manufacturers
+// @Description	Get a list of manufacturers. Archived makers are left out (single reads still return them, with manufacture_is_archived).
 // @Security		BearerAuth
 // @Tags			Manufacture
 // @Accept			json
@@ -149,9 +150,11 @@ func ListManufacture(c *gin.Context) {
 		}
 	}
 
-	// The visibility rule is always applied; the requested IDs narrow it.
+	// The visibility rule is always applied; the requested IDs narrow it. An
+	// archived maker is never offered (ADR-005 D-8): the count and the page
+	// share this filter.
 	visible, visibleArgs := makerVisibleSQL("manufacture", c.MustGet("user_id_int64").(int64))
-	whereClause := " WHERE " + visible
+	whereClause := " WHERE " + visible + " AND manufacture.manufactureArchived = 0"
 	if len(conditions) > 0 {
 		whereClause += " AND (" + strings.Join(conditions, " OR ") + ")"
 	}
@@ -284,6 +287,22 @@ func InsertManufacture(c *gin.Context) {
 		return
 	}
 
+	// manufacture_is_archived is read-only: a new maker is never archived,
+	// whatever the body says (ADR-005 D-8).
+	var body models.Manufacture
+	if err := json.Unmarshal(data, &body); err != nil {
+		c.JSON(http.StatusBadRequest, models.Error{Error: err.Error()})
+		log.Error(err.Error())
+		return
+	}
+	body.ManufactureIsArchived = false
+	data, err = json.Marshal(body)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
+		log.Error(err.Error())
+		return
+	}
+
 	createdObject, err := utils.GenericInsert[models.Manufacture]("manufacture", data, db)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
@@ -294,18 +313,35 @@ func InsertManufacture(c *gin.Context) {
 	c.JSON(http.StatusOK, createdObject)
 }
 
-// @Summary		Delete manufacture with ID
-// @Description	Delete manufacture with corresponding ID value
+// @Summary		Delete manufacture with ID (never deletes)
+// @Description	A maker is archived, never deleted: every known maker is refused with 409 and nothing changes, whether or not gear uses it. An unknown ID is 404. Requires a JWT issued with the admin audience. Use the archive route.
 // @Security		BearerAuth
 // @Tags			Manufacture
 // @Accept			json
 // @Produce		json
-// @Param			manufacture	path		int				true	"Unique ID of manufacture you want to update"
-// @Success		200			{object}	models.Status	"status: success when all goes well"
-// @Failure		default		{object}	models.Error
-// @Failure		409		{object}	models.Error
+// @Param			manufacture	path		int	true	"Unique ID of manufacture"
+// @Failure		400		{object}	models.Error
+// @Failure		403		{object}	models.Error	"admin privileges required"
+// @Failure		404		{object}	models.Error
+// @Failure		409		{object}	models.Error	"makers, categories and top categories cannot be deleted; archive them instead"
+// @Failure		default	{object}	models.Error
 // @Router			/api/v1/manufacture/{manufacture}/delete [delete]
 func DeleteManufature(c *gin.Context) {
-	c.Header("Content-Type", "application/json")
-	deleteCatalogRow(c, "manufacture", "manufactureId", "manufactureName", "manufacture", "Manufacturer")
+	deleteRefusedHandler(archivableMaker)(c)
+}
+
+// @Summary		Archive manufacture with ID
+// @Description	Archives a maker: its gear keeps it and still reports it, but it is left out of the maker list and can no longer be newly assigned to gear (409). The answer does not depend on what uses the maker. Archiving an archived maker is 200 again. A body is ignored. Nothing restores an archived maker. Requires a JWT issued with the admin audience.
+// @Security		BearerAuth
+// @Tags			Manufacture
+// @Produce		json
+// @Param			manufacture	path		int	true	"Unique ID of manufacture you want to archive"
+// @Success		200		{object}	models.Status	"status: success"
+// @Failure		400		{object}	models.Error
+// @Failure		403		{object}	models.Error	"admin privileges required"
+// @Failure		404		{object}	models.Error
+// @Failure		default	{object}	models.Error
+// @Router			/api/v1/manufacture/{manufacture}/archive [post]
+func ArchiveManufacture(c *gin.Context) {
+	archiveHandler(archivableMaker)(c)
 }

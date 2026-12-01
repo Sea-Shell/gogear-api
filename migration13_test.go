@@ -33,9 +33,11 @@ const (
 	downRefusedMessagePart = "cannot roll back 000013"
 )
 
-// Tables that 000013 must not change at all, row for row.
+// Tables that 000013 must not change at all, row for row. The two taxonomy
+// tables gain only their archive flag (D-8) and are compared by their version
+// 12 columns in snapshot.
 var tablesUntouchedBy13 = []string{
-	"users", "gear_top_category", "gear_category", "user_gear_registrations",
+	"users", "user_gear_registrations",
 	"user_container_registration", "loadouts", "loadout_places", "loadout_items",
 }
 
@@ -61,6 +63,8 @@ func snapshot(t *testing.T, db *sql.DB) map[string][]string {
 	for _, tbl := range tablesUntouchedBy13 {
 		out[tbl] = table(t, db, `SELECT * FROM `+tbl+` ORDER BY 1`)
 	}
+	out["gear_top_category"] = table(t, db, `SELECT topCategoryId, topCategoryName, topCategoryIcon, topCategoryIsContainer FROM gear_top_category ORDER BY 1`)
+	out["gear_category"] = table(t, db, `SELECT categoryId, categoryTopCategoryId, categoryName, categoryIsContainer FROM gear_category ORDER BY 1`)
 	out["gear"] = table(t, db, `SELECT `+gearV12Columns+` FROM gear ORDER BY gearId`)
 	out["manufacture"] = table(t, db, `SELECT `+manufactureV12Columns+` FROM manufacture ORDER BY manufactureId`)
 	out["sqlite_sequence"] = table(t, db, `SELECT name, seq FROM sqlite_sequence ORDER BY name`)
@@ -130,6 +134,17 @@ func TestMigration13UpgradeKeepsPopulatedV12AndBackfillsApproved(t *testing.T) {
 	if n := scalar[int](t, db, `SELECT COUNT(*) FROM gear_contribution_closures`); n != 0 {
 		t.Errorf("closure rows after migration = %d, want 0", n)
 	}
+	// ADR-005 D-8: every existing maker, sub-category and top category is not archived.
+	for _, tc := range []struct{ tbl, column string }{
+		{"manufacture", "manufactureArchived"}, {"gear_category", "categoryArchived"}, {"gear_top_category", "topCategoryArchived"},
+	} {
+		if n := scalar[int](t, db, `SELECT COUNT(*) FROM `+tc.tbl); n == 0 {
+			t.Fatalf("%s has no rows to check the archive default on", tc.tbl)
+		}
+		if n := scalar[int](t, db, `SELECT COUNT(*) FROM `+tc.tbl+` WHERE `+tc.column+` <> 0`); n != 0 {
+			t.Errorf("%s rows with %s set after migration = %d, want 0", tc.tbl, tc.column, n)
+		}
+	}
 
 	// Nothing of version 12 changed: every user-owned row, every original gear
 	// and maker column, every ID sequence.
@@ -171,10 +186,11 @@ func TestMigration13UpgradeKeepsPopulatedV12AndBackfillsApproved(t *testing.T) {
 	}
 }
 
-// Loom 8b62ea71 is open, and ARS-001 section 2.3 fixes that 000013 changes no
-// reference from gear to its maker, category or top category and no delete
-// behavior of those tables. The only new references are the two creator
-// columns, both to users with ON DELETE SET NULL.
+// ARS-001 section 2.3 fixes that 000013 changes no reference from gear to its
+// maker, category or top category, and no foreign-key action on those tables:
+// ADR-005 D-8 retires entries with an archive flag, not with a changed delete
+// rule. The only new references are the two creator columns, both to users
+// with ON DELETE SET NULL.
 func TestMigration13LeavesTaxonomyReferencesAlone(t *testing.T) {
 	db := loadoutV12DB(t)
 	const fkList = `SELECT "table", "from", "to", on_update, on_delete FROM pragma_foreign_key_list(?) ORDER BY "table", "from"`
@@ -632,8 +648,10 @@ func TestMigration13DownRestoresVersion12Shape(t *testing.T) {
 		t.Fatal("down left the database dirty")
 	}
 	for tbl, cols := range map[string][]string{
-		"gear":        {"gearCreatorUserId", "gearCatalogState", "gearReviewRound", "gearStateReason", "gearStateChangedAt", "gearCreatedAt", "gearWeightSource"},
-		"manufacture": {"manufactureCreatorUserId", "manufactureState"},
+		"gear":              {"gearCreatorUserId", "gearCatalogState", "gearReviewRound", "gearStateReason", "gearStateChangedAt", "gearCreatedAt", "gearWeightSource"},
+		"manufacture":       {"manufactureCreatorUserId", "manufactureState", "manufactureArchived"},
+		"gear_category":     {"categoryArchived"},
+		"gear_top_category": {"topCategoryArchived"},
 	} {
 		for _, c := range cols {
 			if n := scalar[int](t, db, `SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, tbl, c); n != 0 {
@@ -735,4 +753,220 @@ func stepDown(t *testing.T, db *sql.DB) error {
 		t.Fatalf("migrate instance: %v", err)
 	}
 	return m.Steps(-1)
+}
+
+const archiveMessage = "archived catalog entry cannot be newly assigned"
+
+// archiveFixture is a version 13 database with a second maker, sub-category
+// and top category beside the seeded ones (all ID 1), and one approved gear
+// that uses the seeded ones.
+type archiveFixture struct {
+	db                         *sql.DB
+	maker2, cat2, top2         int64
+	cat1UnderTop2, gearOnIDOne int64
+}
+
+func newArchiveFixture(t *testing.T) *archiveFixture {
+	t.Helper()
+	db := loadoutV13DB(t)
+	f := &archiveFixture{db: db}
+	f.top2 = lastID(t, mustExec(t, db, `INSERT INTO gear_top_category (topCategoryName) VALUES ('t2')`))
+	f.cat2 = lastID(t, mustExec(t, db, `INSERT INTO gear_category (categoryTopCategoryId, categoryName) VALUES (1, 'c2')`))
+	f.cat1UnderTop2 = lastID(t, mustExec(t, db, `INSERT INTO gear_category (categoryTopCategoryId, categoryName) VALUES (?, 'c-under-t2')`, f.top2))
+	f.maker2 = lastID(t, mustExec(t, db, `INSERT INTO manufacture (manufactureName) VALUES ('m2')`))
+	f.gearOnIDOne = addGear(t, db, "on-one", "approved", nil, 0)
+	return f
+}
+
+func lastID(t *testing.T, res sql.Result) int64 {
+	t.Helper()
+	id, err := res.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func (f *archiveFixture) archive(t *testing.T, tbl, column, idColumn string, id int64) {
+	t.Helper()
+	mustExec(t, f.db, fmt.Sprintf(`UPDATE %s SET %s = 1 WHERE %s = ?`, tbl, column, idColumn), id)
+}
+
+func (f *archiveFixture) archiveMaker(t *testing.T, id int64) {
+	f.archive(t, "manufacture", "manufactureArchived", "manufactureId", id)
+}
+func (f *archiveFixture) archiveCategory(t *testing.T, id int64) {
+	f.archive(t, "gear_category", "categoryArchived", "categoryId", id)
+}
+func (f *archiveFixture) archiveTop(t *testing.T, id int64) {
+	f.archive(t, "gear_top_category", "topCategoryArchived", "topCategoryId", id)
+}
+
+// ADR-005 D-8, ARS-001 section 2.3: the archive flags accept only 0 and 1,
+// and only an approved maker can be archived.
+func TestMigration13ArchiveColumnRules(t *testing.T) {
+	f := newArchiveFixture(t)
+	db := f.db
+	f.archiveMaker(t, f.maker2)
+	f.archiveCategory(t, f.cat2)
+	f.archiveTop(t, f.top2)
+	// The schema itself does not forbid clearing a flag; only the API offers
+	// no way to (ADR-005 D-8 has no restore).
+	mustExec(t, db, `UPDATE manufacture SET manufactureArchived = 0 WHERE manufactureId = ?`, f.maker2)
+
+	mustFail(t, db, "CHECK", `UPDATE manufacture SET manufactureArchived = 2 WHERE manufactureId = ?`, f.maker2)
+	mustFail(t, db, "CHECK", `UPDATE manufacture SET manufactureArchived = -1 WHERE manufactureId = ?`, f.maker2)
+	mustFail(t, db, "CHECK", `UPDATE gear_category SET categoryArchived = 2 WHERE categoryId = ?`, f.cat2)
+	mustFail(t, db, "CHECK", `UPDATE gear_top_category SET topCategoryArchived = 2 WHERE topCategoryId = ?`, f.top2)
+	mustFail(t, db, "NOT NULL", `UPDATE gear_category SET categoryArchived = NULL WHERE categoryId = ?`, f.cat2)
+
+	// A pending maker is not shared catalog data and cannot be archived, at
+	// creation or later.
+	mustFail(t, db, "CHECK", `INSERT INTO manufacture (manufactureName, manufactureState, manufactureCreatorUserId, manufactureArchived) VALUES ('p', 'pending', 1, 1)`)
+	pending := lastID(t, mustExec(t, db, `INSERT INTO manufacture (manufactureName, manufactureState, manufactureCreatorUserId) VALUES ('p', 'pending', 1)`))
+	mustFail(t, db, "CHECK", `UPDATE manufacture SET manufactureArchived = 1 WHERE manufactureId = ?`, pending)
+	// An archived maker cannot be made pending either.
+	f.archiveMaker(t, f.maker2)
+	mustFail(t, db, "CHECK", `UPDATE manufacture SET manufactureState = 'pending', manufactureCreatorUserId = 1 WHERE manufactureId = ?`, f.maker2)
+}
+
+// ADR-005 D-8, ARS-001 section 2.3: the four archive triggers refuse exactly
+// the assignment rule, comparing NEW with OLD so that an unchanged reference
+// passes.
+func TestMigration13ArchiveTriggers(t *testing.T) {
+	f := newArchiveFixture(t)
+	db := f.db
+	insert := `INSERT INTO gear (gearTopCategoryId, gearCategoryId, gearManufactureId, gearName, gearWeight) VALUES (?, ?, ?, 'g', 1)`
+
+	// Nothing archived: every write passes.
+	mustExec(t, db, insert, 1, 1, 1)
+
+	f.archiveMaker(t, f.maker2)
+	f.archiveCategory(t, f.cat2)
+	f.archiveTop(t, f.top2) // also makes cat1UnderTop2 unassignable, without archiving it itself
+	if n := scalar[int](t, db, `SELECT categoryArchived FROM gear_category WHERE categoryId = ?`, f.cat1UnderTop2); n != 0 {
+		t.Fatal("archiving a top category must not archive its sub-categories")
+	}
+
+	t.Run("insert of gear refuses each archived reference", func(t *testing.T) {
+		mustFail(t, db, archiveMessage, insert, 1, 1, f.maker2)
+		mustFail(t, db, archiveMessage, insert, f.top2, 1, 1)
+		mustFail(t, db, archiveMessage, insert, 1, f.cat2, 1)
+		mustFail(t, db, archiveMessage, insert, 1, f.cat1UnderTop2, 1) // the sub-category is not archived; its top category is
+		mustExec(t, db, insert, 1, 1, 1)
+	})
+
+	t.Run("update of gear refuses a changed reference to each", func(t *testing.T) {
+		g := addGear(t, db, "mover", "approved", nil, 0)
+		mustFail(t, db, archiveMessage, `UPDATE gear SET gearManufactureId = ? WHERE gearId = ?`, f.maker2, g)
+		mustFail(t, db, archiveMessage, `UPDATE gear SET gearTopCategoryId = ? WHERE gearId = ?`, f.top2, g)
+		mustFail(t, db, archiveMessage, `UPDATE gear SET gearCategoryId = ? WHERE gearId = ?`, f.cat2, g)
+		mustFail(t, db, archiveMessage, `UPDATE gear SET gearCategoryId = ? WHERE gearId = ?`, f.cat1UnderTop2, g)
+		if got := table(t, db, `SELECT gearManufactureId, gearTopCategoryId, gearCategoryId FROM gear WHERE gearId = ?`, g); !reflect.DeepEqual(got, []string{"1|1|1"}) {
+			t.Errorf("a refused update changed the gear: %v", got)
+		}
+	})
+
+	t.Run("keeping an archived reference is not an assignment", func(t *testing.T) {
+		// Gear that used the entries before they were archived.
+		kdb := loadoutV13DB(t)
+		top := lastID(t, mustExec(t, kdb, `INSERT INTO gear_top_category (topCategoryName) VALUES ('kt')`))
+		cat := lastID(t, mustExec(t, kdb, `INSERT INTO gear_category (categoryTopCategoryId, categoryName) VALUES (?, 'kc')`, top))
+		maker := lastID(t, mustExec(t, kdb, `INSERT INTO manufacture (manufactureName) VALUES ('km')`))
+		keeper := lastID(t, mustExec(t, kdb, `INSERT INTO gear (gearTopCategoryId, gearCategoryId, gearManufactureId, gearName, gearWeight) VALUES (?, ?, ?, 'keeper', 1)`, top, cat, maker))
+		mustExec(t, kdb, `UPDATE manufacture SET manufactureArchived = 1 WHERE manufactureId = ?`, maker)
+		mustExec(t, kdb, `UPDATE gear_category SET categoryArchived = 1 WHERE categoryId = ?`, cat)
+		mustExec(t, kdb, `UPDATE gear_top_category SET topCategoryArchived = 1 WHERE topCategoryId = ?`, top)
+
+		// Writing the stored values back, changing other columns, and every
+		// state change (submit, decline, send again, approve) pass.
+		mustExec(t, kdb, `UPDATE gear SET gearManufactureId = ?, gearCategoryId = ?, gearTopCategoryId = ? WHERE gearId = ?`, maker, cat, top, keeper)
+		mustExec(t, kdb, `UPDATE gear SET gearName = 'renamed', gearWeight = 7 WHERE gearId = ?`, keeper)
+		mustExec(t, kdb, `UPDATE gear SET gearCreatorUserId = 1, gearCatalogState = 'private' WHERE gearId = ?`, keeper)
+		mustExec(t, kdb, `UPDATE gear SET gearCatalogState = 'waiting', gearReviewRound = 1 WHERE gearId = ?`, keeper)
+		mustExec(t, kdb, `UPDATE gear SET gearCatalogState = 'not_approved' WHERE gearId = ?`, keeper)
+		mustExec(t, kdb, `UPDATE gear SET gearCatalogState = 'waiting', gearReviewRound = 2 WHERE gearId = ?`, keeper)
+		mustExec(t, kdb, `UPDATE gear SET gearCatalogState = 'approved' WHERE gearId = ?`, keeper)
+		if got := table(t, kdb, `SELECT gearManufactureId = ?, gearCategoryId = ?, gearTopCategoryId = ? FROM gear WHERE gearId = ?`, maker, cat, top, keeper); !reflect.DeepEqual(got, []string{"1|1|1"}) {
+			t.Errorf("stored references changed: %v", got)
+		}
+		// Changing one reference away is allowed, and changing it back to the
+		// archived one is a new assignment again.
+		mustExec(t, kdb, `UPDATE gear SET gearManufactureId = 1 WHERE gearId = ?`, keeper)
+		mustFail(t, kdb, archiveMessage, `UPDATE gear SET gearManufactureId = ? WHERE gearId = ?`, maker, keeper)
+	})
+
+	t.Run("sub-categories", func(t *testing.T) {
+		mustFail(t, db, archiveMessage, `INSERT INTO gear_category (categoryTopCategoryId, categoryName) VALUES (?, 'x')`, f.top2)
+		mustFail(t, db, archiveMessage, `UPDATE gear_category SET categoryTopCategoryId = ? WHERE categoryId = ?`, f.top2, f.cat2)
+		// A sub-category of an archived top category can still be renamed, re-iconed
+		// or have its container setting changed, and a move to a top category
+		// that is not archived passes.
+		mustExec(t, db, `UPDATE gear_category SET categoryName = 'renamed' WHERE categoryId = ?`, f.cat1UnderTop2)
+		mustExec(t, db, `UPDATE gear_category SET categoryTopCategoryId = categoryTopCategoryId WHERE categoryId = ?`, f.cat1UnderTop2)
+		mustExec(t, db, `UPDATE gear_category SET categoryTopCategoryId = 1 WHERE categoryId = ?`, f.cat1UnderTop2)
+		mustExec(t, db, `INSERT INTO gear_category (categoryTopCategoryId, categoryName) VALUES (1, 'fine')`)
+	})
+
+	t.Run("a missing reference is the foreign key's case", func(t *testing.T) {
+		mustFail(t, db, "FOREIGN KEY", insert, 1, 1, 9999)
+		mustFail(t, db, "FOREIGN KEY", insert, 1, 9999, 1)
+		mustFail(t, db, "FOREIGN KEY", insert, 9999, 1, 1)
+	})
+}
+
+// ADR-005 D-8: the down migration drops the archive objects and does not
+// refuse because of archived entries; archived entries alone expose nothing.
+func TestMigration13DownWithArchivedEntries(t *testing.T) {
+	f := newArchiveFixture(t)
+	db := f.db
+	f.archiveMaker(t, f.maker2)
+	f.archiveCategory(t, f.cat2)
+	f.archiveTop(t, f.top2)
+	gearBefore := table(t, db, `SELECT `+gearV12Columns+` FROM gear ORDER BY gearId`)
+
+	if err := stepDown(t, db); err != nil {
+		t.Fatalf("down with archived entries and no hidden data = %v, want success", err)
+	}
+	if got := table(t, db, `SELECT gearId FROM gear ORDER BY gearId`); len(got) != len(gearBefore) {
+		t.Errorf("down changed the gear rows: %v", got)
+	}
+	for tbl, col := range map[string]string{"manufacture": "manufactureArchived", "gear_category": "categoryArchived", "gear_top_category": "topCategoryArchived"} {
+		if n := scalar[int](t, db, `SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, tbl, col); n != 0 {
+			t.Errorf("%s.%s still exists after down", tbl, col)
+		}
+	}
+	if n := scalar[int](t, db, `SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'trg_%archive%'`); n != 0 {
+		t.Errorf("%d archive triggers remain after down", n)
+	}
+	migrateTo(t, db, 13)
+	for _, q := range []string{
+		`SELECT COUNT(*) FROM manufacture WHERE manufactureArchived <> 0`,
+		`SELECT COUNT(*) FROM gear_category WHERE categoryArchived <> 0`,
+		`SELECT COUNT(*) FROM gear_top_category WHERE topCategoryArchived <> 0`,
+	} {
+		if n := scalar[int](t, db, q); n != 0 {
+			t.Errorf("%s = %d after up again, want every flag 0", q, n)
+		}
+	}
+}
+
+// Down is still refused, with nothing changed, when archived entries coexist
+// with hidden gear: the refusal is about the hidden data, as before.
+func TestMigration13DownStillRefusedWithArchivedEntriesAndHiddenGear(t *testing.T) {
+	f := newArchiveFixture(t)
+	db := f.db
+	f.archiveMaker(t, f.maker2)
+	addGear(t, db, "x", "private", 1, 0)
+	schemaBefore := table(t, db, `SELECT type, name, sql FROM sqlite_master ORDER BY type, name`)
+	err := stepDown(t, db)
+	if err == nil || !strings.Contains(err.Error(), downRefusedMessagePart) {
+		t.Fatalf("down error = %v, want it to mention %q", err, downRefusedMessagePart)
+	}
+	if got := table(t, db, `SELECT type, name, sql FROM sqlite_master ORDER BY type, name`); !reflect.DeepEqual(got, schemaBefore) {
+		t.Error("the schema changed by the refused down")
+	}
+	if n := scalar[int](t, db, `SELECT manufactureArchived FROM manufacture WHERE manufactureId = ?`, f.maker2); n != 1 {
+		t.Error("the refused down cleared an archive flag")
+	}
 }
