@@ -115,7 +115,7 @@ SQL
 
 These are the expressions of section 5b of `migrations/000013_gear_catalog_states.up.sql`. Record only the two numbers.
 
-- Both at most 9007199254740990: go ahead. At worst the next ID jumps forward, and every new ID is still a safe JavaScript integer.
+- Both at most 9007199254740990: go ahead. At worst the next ID jumps forward, and the next ID of each table is still a safe JavaScript integer (at most 9007199254740991). Only that next ID is checked here; the IDs issued after it are not, and keep counting up from it, so a counter that starts at 9007199254740990 leaves the safe range with the second new row.
 - Either at or above 9007199254740991: **stop. Do not merge or deploy.** The owner decides, row by row, what to do with the user data in the old rows before this migration ships.
 
 **If gear or maker creation fails after the upgrade.** Removing or fixing the old row does not help (see above). The supported way back is the restore under "Automatic backup before schema migrations, and restore" above: restore the automatic `premigration` backup (its name says `schema12`), deploy the older release that matches that **schema** (not the release named by `app`; if you cannot establish which release that was, stop), decide what to do with the old row, then upgrade again. Everything written after the upgrade is lost by that restore, so first decide whether that loss is acceptable. Do not edit `sqlite_sequence` by hand.
