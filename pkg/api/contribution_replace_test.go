@@ -27,18 +27,19 @@ import (
 //
 //   - The contribution, its registrations, the loadout, items, bags, ticks,
 //     notes, roles and container links are created through real routes with
-//     real tokens (newCLWorld). Not created through a route, because none
-//     exists yet: a declined contribution ("not_approved") and an approved one
-//     are written by SQL (approve/decline stand-ins of the review), the earlier
+//     real tokens (newCLWorld). Written by SQL fixtures here, not through the
+//     review routes (which are tested in contribution_review_test.go): a declined
+//     contribution ("not_approved") and an approved one, the earlier
 //     merged and withdrawn closure rows are inserted by SQL, one legacy
 //     loadout item is seeded as the other loadout tests seed it, and one
 //     loadout is made public by SQL.
 //   - Failures of the write are injected with database triggers that abort one
 //     step. They prove that the route rolls back and answers a generic 500;
 //     they are not a model of real disk or lock failures.
-//   - There is no review route, so a race between a replace and an admin
-//     decision is only the sequence "the approval has committed, then the
-//     replace runs" (T-D13); contributor routes make no observation, so that
+//   - This file does not drive the review routes, so a race between a replace
+//     and an admin decision is only the sequence "the approval has committed,
+//     then the replace runs" (T-D13; the real-route races are in
+//     contribution_review_test.go); contributor routes make no observation, so that
 //     sequence is the race outcome ADR-005 D-7 specifies. The race tests below
 //     are between real routes only: two replaces, a replace and an edit, a
 //     replace and the creator's account deletion. They overlap requests; they

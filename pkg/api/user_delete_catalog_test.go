@@ -9,11 +9,11 @@ import (
 
 // Account deletion and the user's unapproved catalog data (BR-009 AC-8,
 // ADR-005 D-6; ARS-001 section 4, milestone D). The private and waiting gear
-// and their makers are created through PUT /usergear/new-gear. Two things have
-// no API yet and are written by SQL, as the stand-in for a later route: the
-// outcome of a review (approved, declined) and the closure of a merge or a
-// replace. The in-flight erasure evidence of ADR-005 D-7 is not part of this
-// slice and is not tested here.
+// and their makers are created through PUT /usergear/new-gear. The outcome of a
+// review (approved, declined) and the closure of a merge or a replace are
+// written by SQL fixtures here; the same deletion after real review and merge
+// requests is in milestone_d_composed_test.go. The in-flight erasure evidence
+// of ADR-005 D-7 is tested in contribution_review_test.go (T-D15 to T-D23).
 
 // delWorld is a visWorld in which A also holds API-created hidden gear.
 type delWorld struct {
@@ -24,7 +24,7 @@ type delWorld struct {
 	private2                 int64    // a second private item that reuses the maker of the first
 	privateMaker, waitMaker  int64    // new pending makers of A, created with the gear
 	sharedMaker              int64    // A's pending maker that two of A's hidden gear use
-	declined                 int64    // A's declined contribution (SQL: no review route yet)
+	declined                 int64    // A's declined contribution (SQL fixture)
 	approvedContribution     int64    // A's waiting contribution after a review approved it (SQL)
 	approvedMaker            int64    // its maker, approved with it
 	approvedUnusedMaker      int64    // an approved maker created by A that no gear uses
@@ -61,8 +61,8 @@ func newDelWorld(t *testing.T) *delWorld {
 	e.seedRegItem(lo, w.private.Registration.ID, 0, 1)
 	e.seedRegItem(lo, w.privateBag.Registration.ID, 0, 1)
 
-	// An approved contribution: waiting through the API, approved by the stand-in
-	// for the review route (state and maker only; the round and creator stay).
+	// An approved contribution: waiting through the API, approved by an SQL
+	// fixture (state and maker only; the round and creator stay).
 	appr := w.create(w.tokA, w.body(map[string]any{"gear_name": "zz-del-approved-contribution", "new_manufacture_name": "ZzDelApprMaker", "catalog_state": "catalog", "gear_weight": 250, "gear_weight_source": "maker"}))
 	w.approvedContribution = appr.Gear.ID
 	w.approvedMaker = w.storedGear(appr.Gear.ID).Maker

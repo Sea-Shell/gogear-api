@@ -966,6 +966,7 @@ var routeClasses = map[string]string{
 	"GET /api/v1/loadout/:loadout/get":                    "owner-gear",
 	"GET /api/v1/loadout/:loadout/full":                   "owner-gear",
 	"POST /api/v1/loadout/:loadout/update":                "no-gear",
+	"POST /api/v1/loadout/:loadout/copy":                  "owner-gear", // copies the caller's own loadout and items; the left-out list names only the caller's own items. Composed with the catalog states in TestMilestoneD_ComposedLifecycle
 	"DELETE /api/v1/loadout/:loadout/delete":              "no-gear",
 	"PUT /api/v1/loadout/:loadout/item/insert":            "gear-reference",
 	"GET /api/v1/loadout/:loadout/item/list":              "owner-gear",

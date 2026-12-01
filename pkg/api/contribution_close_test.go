@@ -21,17 +21,18 @@ import (
 //
 // What is real and what is not:
 //
-//   - These functions are NOT reached through an API. No merge, replace or
-//     review route is registered, so every test calls the function inside the
-//     same inTx the routes will use, on a file database opened with
-//     utils.SQLiteDSN (BEGIN IMMEDIATE, foreign keys on, WAL). The admin merge
-//     decision order of ADR-005 D-7 (observation, round, slots) is not built and
-//     not tested; mergeTarget covers only the target rules of BR-033 AC-4.
+//   - These tests call the shared write directly, inside the same inTx the
+//     routes use, on a file database opened with utils.SQLiteDSN (BEGIN
+//     IMMEDIATE, foreign keys on, WAL). The routes now exist (replace in
+//     contribution_replace_test.go, merge in contribution_review_test.go, the
+//     whole sequence in milestone_d_composed_test.go); the admin merge decision
+//     order of ADR-005 D-7 (observation, round, slots) is tested there, and
+//     mergeTarget here covers only the target rules of BR-033 AC-4.
 //   - The contribution, its registrations, the loadouts, items, places, ticks,
 //     notes, roles and container links are created through the real routes
 //     (PUT /usergear/new-gear, /usergear/insert, /container/insert, /loadout/...)
 //     with real JWTs. Fixtures written by SQL are named in the test: a declined
-//     contribution and the closure rows of an earlier merge (no review route),
+//     contribution and the closure rows of an earlier merge (SQL fixtures),
 //     and one legacy loadout item (the deployed frontend's path, seeded as the
 //     other loadout tests seed it).
 //   - Everything after the call is read back through the real routes
@@ -40,9 +41,9 @@ import (
 //   - Own codes (BR-035) do not exist before milestone E; the registration
 //     values compared here are measured weight and source, closet count and
 //     maximum container weight.
-//   - Not covered, because they need parts that do not exist yet: the D-7
-//     races with review routes (T-D1 to T-D8, T-D13, T-D15 to T-D25), the
-//     merge route's 401 and 403, the product code of D-4 step 4 (E).
+//   - Not covered here: the D-7 races and the merge route's 401 and 403
+//     (contribution_review_test.go), and the product code of D-4 step 4, which
+//     needs milestone E.
 
 var clCtx = context.Background()
 
@@ -226,7 +227,7 @@ func (w *clWorld) full(tok string, lo int64) models.LoadoutFull {
 }
 
 // newCLWorld builds the world with X in the given review state ("waiting" or
-// "not_approved"; a declined contribution is the SQL stand-in of the review).
+// "not_approved"; a declined contribution is an SQL fixture).
 func newCLWorld(t *testing.T, state string) *clWorld {
 	t.Helper()
 	w := &clWorld{coWorld: newCOWorld(t)}

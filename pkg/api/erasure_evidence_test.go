@@ -29,7 +29,7 @@ import (
 //     /gear/:gear/delete, are the real ones, reached through the real router,
 //     JWT middleware and route registration. The review side is the stand-in:
 //     a slot registered by observeReview, the same call the review handlers
-//     will make, and the rule read from it afterwards. The competing
+//     make (the whole request is tested in contribution_review_test.go), and the rule read from it afterwards. The competing
 //     operations are real where a route or function exists (new-gear, submit,
 //     registration delete, closeContribution and replaceContribution called in
 //     inTx) and SQL where none exists (approve and decline).

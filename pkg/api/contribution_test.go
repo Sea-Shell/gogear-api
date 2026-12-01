@@ -16,8 +16,10 @@ import (
 // milestone D). Replace is tested in contribution_replace_test.go.
 //
 // The gear and its registrations are created through PUT /usergear/new-gear
-// and moved by the routes under test. Three things have no API yet and are
-// written by SQL as labeled stand-ins for the later review and merge routes:
+// and moved by the routes under test. Three outcomes are written by SQL as
+// labeled fixtures here (the review, merge and replace routes exist and are
+// tested in contribution_review_test.go, contribution_close_test.go and, as one
+// sequence with no SQL fixture, milestone_d_composed_test.go):
 //
 //	approve(id)          the outcome "approved" of a review
 //	decline(id, reason)  the outcome "not approved" of a review
