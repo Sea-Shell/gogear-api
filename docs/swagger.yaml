@@ -17,6 +17,103 @@ definitions:
       place_kind:
         type: string
     type: object
+  models.ContributionDeclineInput:
+    properties:
+      reason:
+        type: string
+    type: object
+  models.ContributionListItem:
+    properties:
+      gear_catalog_state:
+        enum:
+        - waiting
+        - not_approved
+        - approved
+        - merged
+        type: string
+      gear_id:
+        type: integer
+      gear_name:
+        type: string
+      gear_state_reason:
+        type: string
+      merged_into_gear_id:
+        type: integer
+      merged_into_gear_name:
+        type: string
+      state_changed_at:
+        type: string
+    type: object
+  models.ContributionMergeInput:
+    properties:
+      gear_id:
+        type: integer
+    type: object
+  models.ContributionMergeResult:
+    properties:
+      merged_into:
+        $ref: '#/definitions/models.Gear'
+      registrations:
+        type: integer
+    type: object
+  models.ContributionReplaceInput:
+    properties:
+      gear_id:
+        type: integer
+    type: object
+  models.ContributionReplaceResult:
+    properties:
+      registrations:
+        type: integer
+      replaced_by:
+        $ref: '#/definitions/models.Gear'
+    type: object
+  models.ContributionReviewItem:
+    properties:
+      category_name:
+        type: string
+      contributor_username:
+        type: string
+      gear_id:
+        type: integer
+      gear_name:
+        type: string
+      gear_size_definition:
+        type: string
+      gear_weight:
+        type: integer
+      gear_weight_source:
+        enum:
+        - maker
+        - weighed
+        type: string
+      manufacture_is_new:
+        type: boolean
+      manufacture_name:
+        type: string
+      submitted_at:
+        type: string
+    type: object
+  models.ContributionUpdateInput:
+    properties:
+      gear_category_id:
+        type: integer
+      gear_name:
+        type: string
+      gear_size_definition:
+        type: string
+      gear_weight:
+        type: integer
+      gear_weight_source:
+        enum:
+        - maker
+        - weighed
+        type: string
+      manufacture_id:
+        type: integer
+      new_manufacture_name:
+        type: string
+    type: object
   models.Error:
     properties:
       error:
@@ -30,6 +127,14 @@ definitions:
         type: string
       category_top_category_id:
         type: integer
+      gear_catalog_state:
+        description: The gear's state for the caller; see Gear.
+        enum:
+        - approved
+        - private
+        - waiting
+        - not_approved
+        type: string
       gear_category_id:
         type: integer
       gear_height:
@@ -46,6 +151,8 @@ definitions:
       gear_name:
         type: string
       gear_size_definition:
+        type: string
+      gear_state_reason:
         type: string
       gear_status:
         type: boolean
@@ -68,6 +175,18 @@ definitions:
     type: object
   models.Gear:
     properties:
+      gear_catalog_state:
+        description: |-
+          GearCatalogState is the gear's state for the caller (ARS-001 section 3):
+          "approved" for catalog gear, or "private", "waiting" or "not_approved"
+          for the caller's own gear. GearStateReason is the decline reason, null
+          unless the state is "not_approved".
+        enum:
+        - approved
+        - private
+        - waiting
+        - not_approved
+        type: string
       gear_category_id:
         type: integer
       gear_height:
@@ -84,6 +203,8 @@ definitions:
       gear_name:
         type: string
       gear_size_definition:
+        type: string
+      gear_state_reason:
         type: string
       gear_status:
         type: boolean
@@ -104,6 +225,13 @@ definitions:
         type: string
       category_id:
         type: integer
+      category_is_archived:
+        description: |-
+          The archive fields are read-only (ADR-005 D-8): the sub-category's own
+          flag and its top category's. A sub-category whose top category is
+          archived cannot be newly assigned either.
+        readOnly: true
+        type: boolean
       category_is_container:
         readOnly: true
         type: boolean
@@ -111,6 +239,9 @@ definitions:
         type: string
       category_top_category_id:
         type: integer
+      top_category_is_archived:
+        readOnly: true
+        type: boolean
     type: object
   models.GearCategoryInput:
     properties:
@@ -137,6 +268,11 @@ definitions:
         type: string
       category_id:
         type: integer
+      category_is_archived:
+        description: Always false on a list, which leaves archived entries out (ADR-005
+          D-8).
+        readOnly: true
+        type: boolean
       category_is_container:
         readOnly: true
         type: boolean
@@ -148,6 +284,9 @@ definitions:
         type: string
       top_category_id:
         type: integer
+      top_category_is_archived:
+        readOnly: true
+        type: boolean
       top_category_is_container:
         readOnly: true
         type: boolean
@@ -187,6 +326,13 @@ definitions:
         type: string
       category_top_category_id:
         type: integer
+      gear_catalog_state:
+        enum:
+        - approved
+        - private
+        - waiting
+        - not_approved
+        type: string
       gear_category_id:
         type: integer
       gear_id:
@@ -221,6 +367,12 @@ definitions:
         type: string
       top_category_id:
         type: integer
+      top_category_is_archived:
+        description: |-
+          TopCategoryIsArchived is read-only: no body field sets or clears it; the
+          archive route does (ADR-005 D-8).
+        readOnly: true
+        type: boolean
       top_category_is_container:
         description: |-
           TopCategoryIsContainer is the top category's container setting (BR-021).
@@ -354,6 +506,18 @@ definitions:
         type: boolean
       detached_reason:
         type: string
+      gear_catalog_state:
+        description: |-
+          The gear's state for the owner (ARS-001 section 3), read live like the
+          names and null where they are null: for an item whose registration was
+          deleted. GearStateReason is the decline reason, null unless the state is
+          "not_approved".
+        enum:
+        - approved
+        - private
+        - waiting
+        - not_approved
+        type: string
       gear_id:
         description: |-
           GearID is read-only: the registration's gear, else the detached gear. It
@@ -364,6 +528,8 @@ definitions:
           Names are read live from the current gear, except for an item whose
           registration was deleted: its gear_name is the snapshot and the other
           names are null.
+        type: string
+      gear_state_reason:
         type: string
       loadout_id:
         type: integer
@@ -491,6 +657,16 @@ definitions:
         type: integer
       closed:
         type: boolean
+      gear_catalog_state:
+        description: |-
+          The bag gear's state for the owner (ARS-001 section 3); null for Worn
+          and Last minute.
+        enum:
+        - approved
+        - private
+        - waiting
+        - not_approved
+        type: string
       gear_id:
         type: integer
       gear_is_container:
@@ -608,8 +784,51 @@ definitions:
     properties:
       manufacture_id:
         type: integer
+      manufacture_is_archived:
+        description: |-
+          ManufactureIsArchived is read-only: an archived maker keeps its gear but
+          cannot be newly assigned and is left out of the list. No body field sets
+          or clears it; the archive route does (ADR-005 D-8).
+        readOnly: true
+        type: boolean
       manufacture_name:
         type: string
+    type: object
+  models.NewGearInput:
+    properties:
+      catalog_state:
+        enum:
+        - catalog
+        - private
+        type: string
+      closet_count:
+        type: integer
+      gear_category_id:
+        type: integer
+      gear_name:
+        type: string
+      gear_size_definition:
+        type: string
+      gear_weight:
+        type: integer
+      gear_weight_source:
+        enum:
+        - maker
+        - weighed
+        type: string
+      manufacture_id:
+        type: integer
+      max_container_weight:
+        type: integer
+      new_manufacture_name:
+        type: string
+    type: object
+  models.NewGearResult:
+    properties:
+      gear:
+        $ref: '#/definitions/models.Gear'
+      registration:
+        $ref: '#/definitions/models.UserGear'
     type: object
   models.ResponsePayload:
     properties:
@@ -666,6 +885,17 @@ definitions:
         type: integer
       container_registration_id:
         type: integer
+      gear_catalog_state:
+        description: |-
+          The gear's state for its owner (ARS-001 section 3): "approved", or
+          "private", "waiting" or "not_approved" for the owner's own gear.
+          GearStateReason is the decline reason, null unless "not_approved".
+        enum:
+        - approved
+        - private
+        - waiting
+        - not_approved
+        type: string
       gear_category_id:
         type: integer
       gear_height:
@@ -680,6 +910,8 @@ definitions:
       gear_manufacture_id:
         type: integer
       gear_name:
+        type: string
+      gear_state_reason:
         type: string
       gear_status:
         type: boolean
@@ -778,14 +1010,15 @@ info:
   title: GoGear API
   version: "1.0"
 paths:
-  /api/v1/category/{category}/delete:
-    delete:
-      consumes:
-      - application/json
-      description: Delete category with corresponding ID value. Requires a JWT issued
-        with the admin audience.
+  /api/v1/category/{category}/archive:
+    post:
+      description: 'Archives a sub-category: gear keeps it and still reports it, but
+        it is left out of the category list and can no longer be newly assigned to
+        gear (409). The answer does not depend on what uses it. Archiving an archived
+        sub-category is 200 again. A body is ignored. Nothing restores an archived
+        sub-category. Requires a JWT issued with the admin audience.'
       parameters:
-      - description: Unique ID of category you want to update
+      - description: Unique ID of category you want to archive
         in: path
         name: category
         required: true
@@ -794,11 +1027,19 @@ paths:
       - application/json
       responses:
         "200":
-          description: 'status: success when all goes well'
+          description: 'status: success'
           schema:
             $ref: '#/definitions/models.Status'
-        "409":
-          description: Conflict
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.Error'
+        "403":
+          description: admin privileges required
+          schema:
+            $ref: '#/definitions/models.Error'
+        "404":
+          description: Not Found
           schema:
             $ref: '#/definitions/models.Error'
         default:
@@ -807,7 +1048,50 @@ paths:
             $ref: '#/definitions/models.Error'
       security:
       - BearerAuth: []
-      summary: Delete category with ID
+      summary: Archive category with ID
+      tags:
+      - Category
+  /api/v1/category/{category}/delete:
+    delete:
+      consumes:
+      - application/json
+      description: 'A sub-category is archived, never deleted: every known sub-category
+        is refused with 409 and nothing changes, whether or not gear uses it. An unknown
+        ID is 404. Requires a JWT issued with the admin audience. Use the archive
+        route.'
+      parameters:
+      - description: Unique ID of category
+        in: path
+        name: category
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.Error'
+        "403":
+          description: admin privileges required
+          schema:
+            $ref: '#/definitions/models.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/models.Error'
+        "409":
+          description: makers, categories and top categories cannot be deleted; archive
+            them instead
+          schema:
+            $ref: '#/definitions/models.Error'
+        default:
+          description: ""
+          schema:
+            $ref: '#/definitions/models.Error'
+      security:
+      - BearerAuth: []
+      summary: Delete category with ID (never deletes)
       tags:
       - Category
   /api/v1/category/{category}/get:
@@ -927,9 +1211,11 @@ paths:
     get:
       consumes:
       - application/json
-      description: Get a list of category items, each with its explicit (category_container)
-        and effective (category_is_container) container setting and its top category's
-        (top_category_is_container).
+      description: Get a list of category items; archived sub-categories and sub-categories
+        of an archived top category are left out (single reads still return them,
+        with category_is_archived and top_category_is_archived). Each with its explicit
+        (category_container) and effective (category_is_container) container setting
+        and its top category's (top_category_is_container).
       parameters:
       - default: 1
         description: Page number
@@ -1090,6 +1376,370 @@ paths:
       summary: Insert user registered gear
       tags:
       - User container
+  /api/v1/contribution/{gear}/replace:
+    post:
+      consumes:
+      - application/json
+      description: 'Withdraws the caller''s waiting or not-approved contribution and
+        makes every one of the caller''s registrations of it refer to the approved
+        gear in gear_id. Everything the caller provided is kept: each registration
+        with its measured weight, closet count, container links and own code, and
+        every loadout item and bag with its place, quantity, notes, tick and role.
+        Items whose registration was deleted keep their snapshot and name the new
+        gear. The contribution is deleted (with its new maker, when no other gear
+        uses it) and leaves the admins'' list; it is not listed among the caller''s
+        contributions afterwards, and its ID is unknown to everyone from then on.
+        Replies with the approved gear and the number of registrations moved. Refusals,
+        in this order: 404 when the contribution is not the caller''s (admins included),
+        is gear the caller added directly, is already withdrawn, or is unknown (one
+        body for all of them); 400 when the body has no whole-number gear_id; 404
+        when gear_id is not approved gear (unknown, private or unapproved); 400 when
+        gear_id is the contribution itself (only the caller''s own approved contribution
+        gets this far); 409 for the caller''s own approved or merged contribution,
+        and for a private item (send it to the catalog instead). A refused request
+        changes nothing.'
+      parameters:
+      - description: ID of the contribution
+        in: path
+        name: gear
+        required: true
+        type: integer
+      - description: the approved gear to use instead
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/models.ContributionReplaceInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.ContributionReplaceResult'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/models.Error'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/models.Error'
+      security:
+      - BearerAuth: []
+      summary: Replace my contribution with approved catalog gear
+      tags:
+      - Contributions
+  /api/v1/contribution/{gear}/submit:
+    post:
+      description: 'Makes the caller''s private item or not-approved contribution
+        a waiting contribution: its review round goes up by one and an earlier decline
+        reason is cleared. Registrations, loadouts and the gear''s maker are not changed;
+        sending a private item is one way and cannot be undone. Anyone but the creator,
+        admins included, gets 404, as for an unknown ID. 409 when the gear is already
+        waiting, or is the creator''s approved or merged contribution. The request
+        body is not read.'
+      parameters:
+      - description: ID of the gear
+        in: path
+        name: gear
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.Gear'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/models.Error'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/models.Error'
+      security:
+      - BearerAuth: []
+      summary: Send my gear to the catalog (or send it again)
+      tags:
+      - Contributions
+  /api/v1/contribution/{gear}/update:
+    post:
+      consumes:
+      - application/json
+      description: 'Changes the fields a body names on gear the caller added, while
+        it is private, waiting or not approved: gear_name, a maker (manufacture_id
+        the caller can see, or new_manufacture_name, a maker created with the change
+        and visible only to the caller until an admin approves gear that uses it),
+        gear_category_id (a sub-category; the top category is taken from it), gear_weight
+        with gear_weight_source ("maker" or "weighed"; a changed catalog weight changes
+        no measured weight) and gear_size_definition. An absent or null field keeps
+        its value, so a weight cannot be removed this way. The state, the review round
+        and the creator never change here: an edit keeps a private item private, a
+        waiting contribution waiting and a not-approved one not approved until it
+        is sent again. Registrations and loadouts are not touched. Anyone but the
+        creator, admins included, gets 404, as for an unknown ID; so does the creator''s
+        own gear that is not a contribution or private item. The creator''s own approved
+        or merged contribution is 409. Order: 404, then 400, then 409.'
+      parameters:
+      - description: ID of the gear
+        in: path
+        name: gear
+        required: true
+        type: integer
+      - description: fields to change
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/models.ContributionUpdateInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.Gear'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/models.Error'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/models.Error'
+      security:
+      - BearerAuth: []
+      summary: Edit my contribution or private item
+      tags:
+      - Contributions
+  /api/v1/contribution/list:
+    get:
+      description: 'The caller''s own contributions and how each stands: waiting,
+        approved, not approved (with the admin''s reason) or merged (with the gear
+        it was merged into, whose name is kept even if that gear is deleted later).
+        A merged contribution has gear_id null and gear_name as contributed. Private
+        items, gear an admin added directly and contributions withdrawn by replacing
+        are not listed. Nobody else''s contributions are ever listed, admins included.
+        Newest state change first.'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/models.ContributionListItem'
+            type: array
+      security:
+      - BearerAuth: []
+      summary: List my contributions
+      tags:
+      - Contributions
+  /api/v1/contribution/review/{gear}/approve:
+    post:
+      description: 'Admin only. Makes the waiting contribution ordinary catalog gear,
+        and its new maker an ordinary maker; both are visible to every user from then
+        on. The contributor''s registrations and loadouts are unchanged. Refusals,
+        in this order: 404 for an unknown ID, a private item, gear an admin added
+        directly, another user''s declined, merged or withdrawn contribution that
+        this request did not find waiting, and a contribution deleted while it was
+        still waiting (one body for all of them); 409 for an approved contribution,
+        the admin''s own declined, merged or withdrawn contribution, and a decision
+        that lost its review round to a competing decision, a replace or a new round
+        (one fixed body that does not say which). A refused request changes nothing.
+        The request body is not read.'
+      parameters:
+      - description: ID of the contribution
+        in: path
+        name: gear
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.Gear'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.Error'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/models.Error'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/models.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/models.Error'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/models.Error'
+      security:
+      - BearerAuth: []
+      summary: Approve a contribution
+      tags:
+      - Contributions
+  /api/v1/contribution/review/{gear}/decline:
+    post:
+      consumes:
+      - application/json
+      description: 'Admin only. Makes the waiting contribution "not approved" with
+        the given reason, which the contributor sees. It stays invisible to other
+        users and stays usable by the contributor, who can send it again to start
+        a new review round. Refusals, in this order: 404 for the source as for approve;
+        400 when the reason is missing or blank; 409 as for approve. A refused request
+        changes nothing.'
+      parameters:
+      - description: ID of the contribution
+        in: path
+        name: gear
+        required: true
+        type: integer
+      - description: the reason, not blank
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/models.ContributionDeclineInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.Gear'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.Error'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/models.Error'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/models.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/models.Error'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/models.Error'
+      security:
+      - BearerAuth: []
+      summary: Decline a contribution
+      tags:
+      - Contributions
+  /api/v1/contribution/review/{gear}/merge:
+    post:
+      consumes:
+      - application/json
+      description: 'Admin only. Makes every registration of the waiting contribution
+        refer to the approved gear in gear_id. Everything the contributor provided
+        is kept: each registration with its measured weight, closet count, container
+        links and own code, and every loadout item and bag with its place, quantity,
+        notes, tick and role. Items whose registration was deleted keep their snapshot
+        and name the new gear. The contribution is deleted, with its new maker when
+        no other gear uses it, and its ID is unknown to everyone but its contributor''s
+        merged listing. Replies with the approved gear and the number of registrations
+        moved. Refusals, in this order: 404 for the source as for approve; 400 when
+        the body has no whole-number gear_id; 400 when gear_id is the contribution
+        itself; 404 when gear_id is not approved gear (unknown, private or unapproved);
+        409 as for approve. A refused request changes nothing.'
+      parameters:
+      - description: ID of the contribution
+        in: path
+        name: gear
+        required: true
+        type: integer
+      - description: the approved gear to merge into
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/models.ContributionMergeInput'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/models.ContributionMergeResult'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.Error'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/models.Error'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/models.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/models.Error'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/models.Error'
+      security:
+      - BearerAuth: []
+      summary: Merge a contribution into existing gear
+      tags:
+      - Contributions
+  /api/v1/contribution/review/list:
+    get:
+      description: 'Admin only. Every contribution that is waiting for a decision,
+        oldest first: its fields, whether its maker is new, who added it and when
+        it was sent. Private items, declined, approved, merged and withdrawn contributions
+        are never listed, and nothing of the contributor''s registrations, measured
+        weights or loadouts is shown. The product code is not listed yet.'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/models.ContributionReviewItem'
+            type: array
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/models.Error'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/models.Error'
+      security:
+      - BearerAuth: []
+      summary: List the waiting contributions
+      tags:
+      - Contributions
   /api/v1/gear/{gear}/delete:
     delete:
       consumes:
@@ -2097,13 +2747,15 @@ paths:
       summary: List loadouts
       tags:
       - Loadouts
-  /api/v1/manufacture/{manufacture}/delete:
-    delete:
-      consumes:
-      - application/json
-      description: Delete manufacture with corresponding ID value
+  /api/v1/manufacture/{manufacture}/archive:
+    post:
+      description: 'Archives a maker: its gear keeps it and still reports it, but
+        it is left out of the maker list and can no longer be newly assigned to gear
+        (409). The answer does not depend on what uses the maker. Archiving an archived
+        maker is 200 again. A body is ignored. Nothing restores an archived maker.
+        Requires a JWT issued with the admin audience.'
       parameters:
-      - description: Unique ID of manufacture you want to update
+      - description: Unique ID of manufacture you want to archive
         in: path
         name: manufacture
         required: true
@@ -2112,11 +2764,19 @@ paths:
       - application/json
       responses:
         "200":
-          description: 'status: success when all goes well'
+          description: 'status: success'
           schema:
             $ref: '#/definitions/models.Status'
-        "409":
-          description: Conflict
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.Error'
+        "403":
+          description: admin privileges required
+          schema:
+            $ref: '#/definitions/models.Error'
+        "404":
+          description: Not Found
           schema:
             $ref: '#/definitions/models.Error'
         default:
@@ -2125,7 +2785,49 @@ paths:
             $ref: '#/definitions/models.Error'
       security:
       - BearerAuth: []
-      summary: Delete manufacture with ID
+      summary: Archive manufacture with ID
+      tags:
+      - Manufacture
+  /api/v1/manufacture/{manufacture}/delete:
+    delete:
+      consumes:
+      - application/json
+      description: 'A maker is archived, never deleted: every known maker is refused
+        with 409 and nothing changes, whether or not gear uses it. An unknown ID is
+        404. Requires a JWT issued with the admin audience. Use the archive route.'
+      parameters:
+      - description: Unique ID of manufacture
+        in: path
+        name: manufacture
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.Error'
+        "403":
+          description: admin privileges required
+          schema:
+            $ref: '#/definitions/models.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/models.Error'
+        "409":
+          description: makers, categories and top categories cannot be deleted; archive
+            them instead
+          schema:
+            $ref: '#/definitions/models.Error'
+        default:
+          description: ""
+          schema:
+            $ref: '#/definitions/models.Error'
+      security:
+      - BearerAuth: []
+      summary: Delete manufacture with ID (never deletes)
       tags:
       - Manufacture
   /api/v1/manufacture/{manufacture}/get:
@@ -2224,7 +2926,8 @@ paths:
     get:
       consumes:
       - application/json
-      description: Get a list of manufacturers
+      description: Get a list of manufacturers. Archived makers are left out (single
+        reads still return them, with manufacture_is_archived).
       parameters:
       - default: 1
         description: Page number
@@ -2338,13 +3041,17 @@ paths:
       summary: List public loadout items
       tags:
       - Loadouts
-  /api/v1/topCategory/{topCategory}/delete:
-    delete:
-      consumes:
-      - application/json
-      description: Delete topCategory with corresponding ID value
+  /api/v1/topCategory/{topCategory}/archive:
+    post:
+      description: 'Archives a top category: gear and sub-categories keep it and still
+        report it, but it is left out of the top category list, sub-categories under
+        it are left out of the category list, and neither it nor a sub-category under
+        it can be newly assigned (409). Its sub-categories are not archived themselves.
+        The answer does not depend on what uses it. Archiving an archived top category
+        is 200 again. A body is ignored. Nothing restores an archived top category.
+        Requires a JWT issued with the admin audience.'
       parameters:
-      - description: Unique ID of topCategory you want to update
+      - description: Unique ID of topCategory you want to archive
         in: path
         name: topCategory
         required: true
@@ -2353,11 +3060,19 @@ paths:
       - application/json
       responses:
         "200":
-          description: 'status: success when all goes well'
+          description: 'status: success'
           schema:
             $ref: '#/definitions/models.Status'
-        "409":
-          description: Conflict
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.Error'
+        "403":
+          description: admin privileges required
+          schema:
+            $ref: '#/definitions/models.Error'
+        "404":
+          description: Not Found
           schema:
             $ref: '#/definitions/models.Error'
         default:
@@ -2366,7 +3081,50 @@ paths:
             $ref: '#/definitions/models.Error'
       security:
       - BearerAuth: []
-      summary: Delete topCategory with ID
+      summary: Archive topCategory with ID
+      tags:
+      - Top Category
+  /api/v1/topCategory/{topCategory}/delete:
+    delete:
+      consumes:
+      - application/json
+      description: 'A top category is archived, never deleted: every known top category
+        is refused with 409 and nothing changes, whether or not gear or sub-categories
+        use it. An unknown ID is 404. Requires a JWT issued with the admin audience.
+        Use the archive route.'
+      parameters:
+      - description: Unique ID of topCategory
+        in: path
+        name: topCategory
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.Error'
+        "403":
+          description: admin privileges required
+          schema:
+            $ref: '#/definitions/models.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/models.Error'
+        "409":
+          description: makers, categories and top categories cannot be deleted; archive
+            them instead
+          schema:
+            $ref: '#/definitions/models.Error'
+        default:
+          description: ""
+          schema:
+            $ref: '#/definitions/models.Error'
+      security:
+      - BearerAuth: []
+      summary: Delete topCategory with ID (never deletes)
       tags:
       - Top Category
   /api/v1/topCategory/{topCategory}/get:
@@ -2482,7 +3240,8 @@ paths:
     get:
       consumes:
       - application/json
-      description: Get a list of top category items
+      description: Get a list of top category items. Archived top categories are left
+        out (single reads still return them, with top_category_is_archived).
       parameters:
       - default: 1
         description: Page number
@@ -2628,6 +3387,52 @@ paths:
       security:
       - BearerAuth: []
       summary: Insert user registered gear
+      tags:
+      - User gear
+  /api/v1/usergear/new-gear:
+    put:
+      consumes:
+      - application/json
+      description: 'Creates gear that is not in the catalog yet (with a new maker
+        if needed) and one registration of it owned by the caller, both or neither.
+        catalog_state is required: "catalog" adds a contribution that only the caller
+        sees until an admin approves it (an admin''s own catalog gear is approved
+        at once), "private" adds a private item that only the caller sees, admins
+        included. Give exactly one of manufacture_id (an existing maker the caller
+        can see) and new_manufacture_name (a maker created with the gear; it is visible
+        only to the caller until an admin approves gear that uses it). gear_category_id
+        is a sub-category; the top category is taken from it. gear_weight (whole grams,
+        1 to 2147483647) is optional and needs gear_weight_source ("maker" or "weighed");
+        "weighed" also becomes the registration''s measured weight. closet_count (default
+        1) and max_container_weight are registration fields. The request never decides
+        the owner or the state. An unknown or hidden maker or sub-category is 404,
+        before a field error is 400. A name that looks like existing gear is not refused.
+        The product code and own code fields of milestone E are not read yet.'
+      parameters:
+      - description: query params
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/models.NewGearInput'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: the gear and the caller's registration
+          schema:
+            $ref: '#/definitions/models.NewGearResult'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/models.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/models.Error'
+      security:
+      - BearerAuth: []
+      summary: Add new gear and put it in my closet
       tags:
       - User gear
   /api/v1/usergear/registration/{usergear}/delete:
