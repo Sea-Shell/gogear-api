@@ -185,10 +185,18 @@ func TestReleaseWorkflow_BuildUsesVerifiedTagCheckoutAsExplicitContext(t *testin
 			t.Errorf("labels %q lack %q", labels, want)
 		}
 	}
-	// Only the version tag is pushed before verification; latest follows it.
-	tags := withString(t, bp, "tags")
-	if strings.Contains(tags, ":latest") || !strings.Contains(tags, ":${{ needs.release.outputs.tag }}") {
-		t.Errorf("build tags %q: want only the release tag", tags)
+	// The baseline pushes stay: the release tag and latest, from this one step.
+	// The deploy uses neither (see the deploy test), only the verified digest.
+	var tags []string
+	for _, line := range strings.Split(withString(t, bp, "tags"), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			tags = append(tags, line)
+		}
+	}
+	const repoPrefix = "${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_REPOSITORY }}/${{ env.IMAGE_NAME }}:"
+	wantTags := []string{repoPrefix + "${{ needs.release.outputs.tag }}", repoPrefix + "latest"}
+	if strings.Join(tags, "|") != strings.Join(wantTags, "|") {
+		t.Errorf("build tags = %q, want exactly %q", tags, wantTags)
 	}
 
 	after := runStepIndex(t, steps, build, "verify-release-source.sh")
@@ -235,15 +243,17 @@ func TestReleaseWorkflow_OnlyTheVerifiedDigestIsABuildOutput(t *testing.T) {
 		}
 	}
 
-	// latest moves only after verification, and only to the verified digest.
-	latest := runStepIndex(t, steps, verify, "imagetools create", ":latest")
-	if got := steps[latest].Env["VERIFIED_DIGEST"]; got != "${{ steps.verify_image.outputs.digest }}" {
-		t.Errorf("latest is published from %q, want the verified digest", got)
-	}
-	for i := 0; i < verify; i++ {
-		if strings.Contains(steps[i].Run, ":latest") {
-			t.Errorf("step #%d %q moves latest before the image is verified", i, steps[i].Name)
+	// The one build step is the only registry push: nothing retags or pushes
+	// after (or around) the verification, and nothing follows it.
+	for i, s := range steps {
+		for _, cmd := range []string{"imagetools create", "docker push", "docker tag"} {
+			if strings.Contains(s.Run, cmd) {
+				t.Errorf("build step #%d %q runs %q; only the build step pushes", i, s.Name, cmd)
+			}
 		}
+	}
+	if verify != len(steps)-1 {
+		t.Errorf("image verification is step #%d of %d; no step may follow it", verify, len(steps))
 	}
 }
 
@@ -267,6 +277,9 @@ func TestReleaseWorkflow_DeployUsesOnlyTheVerifiedDigest(t *testing.T) {
 	image := stepIndex(t, deploy.Steps, "image")
 	if got := deploy.Steps[image].Env["BUILD_DIGEST"]; got != "${{ needs.build.outputs.digest }}" {
 		t.Errorf("image reference digest = %q, want needs.build.outputs.digest", got)
+	}
+	if run := deploy.Steps[image].Run; !strings.Contains(run, ":${RELEASE_TAG}@${BUILD_DIGEST}") || strings.Contains(run, "latest") {
+		t.Errorf("image reference is composed as %q, want <repo>:<tag>@<verified digest> and never latest", run)
 	}
 	deployStep := -1
 	for i, s := range deploy.Steps {

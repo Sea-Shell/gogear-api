@@ -104,13 +104,14 @@ source_check() {
   return "${PIPESTATUS[0]}"
 }
 
-# build <dir> <version build arg> <revision label> <tag>: pushes, sets $pushed_digest.
+# build <dir> <version build arg> <revision label> <tag>: pushes <tag> and latest
+# in one build, as the workflow's build step does; sets $pushed_digest.
 build() {
   local dir=$1 version=$2 revision=$3 tag=$4
   pushed_digest=
   "$DOCKER" buildx build --builder "$builder" --push --build-arg "VERSION=$version" \
     --label "org.opencontainers.image.version=$TAG" --label "org.opencontainers.image.revision=$revision" \
-    -t "$REPO:$tag" --metadata-file "$work/meta.json" -f "$dir/Dockerfile" "$dir" >"$work/build.log" 2>&1 || {
+    -t "$REPO:$tag" -t "$REPO:latest" --metadata-file "$work/meta.json" -f "$dir/Dockerfile" "$dir" >"$work/build.log" 2>&1 || {
     echo "  [build] FAILED"; tail -n 20 "$work/build.log"; return 1
   }
   pushed_digest=$(jq -r '."containerimage.digest"' "$work/meta.json")
@@ -142,9 +143,11 @@ else
   good_digest=
 fi
 if [ -n "${good_digest:-}" ]; then
-  "$DOCKER" buildx imagetools create --tag "$REPO:latest" "$REPO@$good_digest" >/dev/null 2>&1
+  # The single baseline push names the digest under both tags. The rehearsal
+  # does not decide anything about latest; the deploy input is the digest.
+  tag_digest=$("$DOCKER" buildx imagetools inspect "$REPO:$TAG" --format '{{json .Manifest}}' 2>/dev/null | jq -r .digest)
   latest=$("$DOCKER" buildx imagetools inspect "$REPO:latest" --format '{{json .Manifest}}' 2>/dev/null | jq -r .digest)
-  if [ "$latest" = "$good_digest" ]; then ok_case "good: latest published from the verified digest only"; else bad_case "good: latest is '$latest'"; fi
+  if [ "$tag_digest" = "$good_digest" ] && [ "$latest" = "$good_digest" ]; then ok_case "good: the one build push named the digest under $TAG and latest"; else bad_case "good: $TAG is '$tag_digest', latest is '$latest'"; fi
 fi
 
 # --- case: wrong-ref -----------------------------------------------------
