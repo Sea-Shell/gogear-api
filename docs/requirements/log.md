@@ -10,6 +10,8 @@ timestamp: 2026-12-01T00:00:00Z
 
 ## 2026-12-01
 
+- **Implementation status (release build identity, branch `feat/release-build-identity`; not merged, released or deployed):** [BR-039](/docs/requirements/requirements/br-039-health-reports-running-build-version.md) and [BR-022](/docs/requirements/requirements/br-022-merge-to-main-releases-and-deploys.md) AC-9 now have implementation lines, and the index rows and the release-build-identity summary say so. No requirement text or acceptance criterion changed. The design is [ARD-002](/docs/architecture/design/ard-002-release-build-identity.md). The production evidence and independent review remain pending.
+
 - **Creation and amendment (release build identity):** [BR-039](/docs/requirements/requirements/br-039-health-reports-running-build-version.md) adds the running build's version to `/health`, preserving the existing health behavior and Swagger's API contract version. [BR-022](/docs/requirements/requirements/br-022-merge-to-main-releases-and-deploys.md) gains AC-9, which checks the source selected by the release tag and verifies the version served by the pushed digest before deploying that same digest. Missing or failed verification blocks deploy. The [index](/docs/requirements/index.md) records the change and its evidence boundary. Earlier release evidence remains historical; implementation and independent verification of this change are pending.
 
 ## 2026-11-25

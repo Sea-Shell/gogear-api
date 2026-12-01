@@ -8,7 +8,9 @@ timestamp: 2026-12-01T00:00:00Z
 
 # BR-039 — Health reports the running build's version
 
-**Status:** Accepted scope; implementation and verification pending.
+**Status:** Accepted.
+
+**Implementation:** implemented in code on branch `feat/release-build-identity` (not merged, released or deployed): `GET /health` adds `version`, taken from the existing `main.appVersion` that the Dockerfile embeds with `-X` (`dev` by default, and for an empty value); the router fixes it when built, so launch settings cannot change it; Swagger is regenerated and `info.version` stays `1.0`. Tests through the real router are in `health_test.go`. The release path proves the version of the pushed image before deploy ([ARD-002](/docs/architecture/design/ard-002-release-build-identity.md)). A local rehearsal showed a real release image reporting its tag, with and without conflicting launch settings, and a build without the tag reporting `dev`. A real release has not run: the production check of this requirement is the first release run after merge. Independent review is pending.
 
 **Priority:** Required for the version-and-image-identity change.
 

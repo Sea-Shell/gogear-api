@@ -3,10 +3,14 @@ type: Log
 title: Architecture change log
 description: Chronological record of changes to the GoGear API architecture bundle.
 tags: [log]
-timestamp: 2026-11-25T00:00:00Z
+timestamp: 2026-12-01T00:00:00Z
 ---
 
 # Architecture change log
+
+## 2026-12-01
+
+- **Creation (release build identity, branch `feat/release-build-identity`; not merged, released or deployed):** [ARD-002](/docs/architecture/design/ard-002-release-build-identity.md) records how BR-039 and BR-022 AC-9 are realized: the `/health` `version` from `main.appVersion`; source checks S-1 to S-6 before and after the build with an explicit workspace context and no stored Git credentials; image checks I-1, I-2, H-1 to H-3 and the supplemental P-1 against the digest fetched from the registry; and a build-job `digest` output that only the image verification sets. It also records that `latest` now moves after verification and that the deploy checkout keeps no credentials. It was written by the implementer from the architect's binding summary and asks the architect to confirm two points: the unverified provenance check on a GitHub runner and the `latest` change. [ADR-002](/docs/architecture/decisions/adr-002-zero-touch-release-deploy-and-seeding.md) gets a note; its decisions, D-11 included, are unchanged.
 
 ## 2026-11-25
 
