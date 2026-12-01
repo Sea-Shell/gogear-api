@@ -143,6 +143,10 @@ git -C "$r" config --local credential.helper store
 run "$r"
 check "credential helper configured: S-5 FAIL" "$(has 'S-5 FAIL' && echo 0 || echo 1)"
 git -C "$r" config --local --unset credential.helper
+git -C "$r" config --local "includeIf.gitdir:$r/.git.path" "$root/creds-file"
+run "$r"
+check "includeIf pointing at a credentials file: S-5 FAIL" "$(has 'S-5 FAIL' && echo 0 || echo 1)"
+git -C "$r" config --local --unset "includeIf.gitdir:$r/.git.path"
 run "$r"
 check "a plain remote URL passes (rc=$rc)" "$rc"
 

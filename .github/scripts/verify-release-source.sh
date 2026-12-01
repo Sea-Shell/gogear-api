@@ -68,7 +68,9 @@ else
 fi
 
 # S-5: the checkout left no Git credentials in the workspace.
-creds=$(git config --local --get-regexp '^(http\..*\.extraheader|credential\..*)$' 2>/dev/null | cut -d' ' -f1 | tr '\n' ' ')
+# extraheader and credential.* are what checkout persists in .git/config; an
+# includeIf entry points at a credentials file kept elsewhere.
+creds=$(git config --local --get-regexp '^(http\..*\.extraheader|credential\..*|includeif\..*)$' 2>/dev/null | cut -d' ' -f1 | tr '\n' ' ')
 remote_urls=$(git config --local --get-regexp '^remote\..*\.(url|pushurl)$' 2>/dev/null | cut -d' ' -f2-)
 if [ -n "$creds" ]; then
   fail S-5 "git config persists credentials: $creds"
