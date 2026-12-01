@@ -100,7 +100,7 @@ checkout() {
 source_check() {
   local dir=$1 expected=${2:-}
   : >"$work/source_output"
-  (cd "$dir" && RELEASE_TAG=$TAG EXPECTED_COMMIT=$expected GITHUB_OUTPUT="$work/source_output" bash "$here/verify-release-source.sh") 2>&1 | sed 's/^/  [source] /'
+  (cd "$dir" && RELEASE_TAG=$TAG EXPECTED_COMMIT=$expected GITHUB_OUTPUT="$work/source_output" bash "$here/verify-release-source.sh") 2>&1 | tee "$work/source_log" | sed 's/^/  [source] /'
   return "${PIPESTATUS[0]}"
 }
 
@@ -118,10 +118,26 @@ build() {
   echo "  [build] pushed $REPO:$tag -> $pushed_digest"
 }
 
+# A docker wrapper that records every subcommand the image verifier runs, so a
+# case can show that no container was created or started.
+cat >"$work/docker-logged" <<WRAP
+#!/usr/bin/env bash
+echo "\$*" >>"$work/docker_calls"
+exec "$DOCKER" "\$@"
+WRAP
+chmod +x "$work/docker-logged"
+
+# failed_ids <log>: the sorted check ids reported FAIL, space separated.
+failed_ids() { grep -Eo '(^|\] )[A-Z]-[0-9]+ FAIL' "$1" | grep -Eo '[A-Z]-[0-9]+' | sort -u | tr '\n' ' ' | sed 's/ $//'; }
+# status_of <log> <id>: PASS, FAIL, "NOT AVAILABLE" or "" for a check id.
+status_of() { grep -Eo "(^|\] )$2 (PASS|FAIL|NOT AVAILABLE)" "$1" | head -n 1 | sed -E "s/.*$2 //"; }
+container_calls() { grep -Ec '^(create|start|run) ' "$work/docker_calls"; }
+
 # image_check <digest> <expected commit>: verify-release-image.sh; $deploy_input is its output digest or empty.
 image_check() {
   : >"$work/image_output"
-  IMAGE_REPO=$REPO RELEASE_TAG=$TAG BUILD_DIGEST=$1 EXPECTED_COMMIT=$2 DOCKER=$DOCKER HEALTH_WAIT_SECONDS=60 \
+  : >"$work/docker_calls"
+  IMAGE_REPO=$REPO RELEASE_TAG=$TAG BUILD_DIGEST=$1 EXPECTED_COMMIT=$2 DOCKER=$work/docker-logged HEALTH_WAIT_SECONDS=60 \
     GITHUB_OUTPUT="$work/image_output" bash "$here/verify-release-image.sh" 2>&1 | tee "$work/image_log" | sed 's/^/  [image] /'
   local rc=${PIPESTATUS[0]}
   deploy_input=$(sed -n 's/^digest=//p' "$work/image_output")
@@ -133,10 +149,12 @@ echo; echo "== case good: tag checkout, version embedded"
 checkout "$work/ws-good" "refs/tags/$TAG^{commit}"
 if source_check "$work/ws-good" && build "$work/ws-good" "$TAG" "$commit_a" "$TAG" && source_check "$work/ws-good" "$commit_a" && image_check "$pushed_digest" "$commit_a"; then
   good_digest=$pushed_digest
-  if [ "$deploy_input" = "$good_digest" ]; then
-    ok_case "good: deploy input is the pushed and verified digest $deploy_input"
+  good_status=
+  for id in I-1 I-2 H-1 H-2 H-3; do [ "$(status_of "$work/image_log" "$id")" = PASS ] || good_status="$good_status $id"; done
+  if [ "$deploy_input" = "$good_digest" ] && [ -z "$(failed_ids "$work/image_log")" ] && [ -z "$good_status" ]; then
+    ok_case "good: I-1, I-2, H-1, H-2, H-3 PASS (P-1: $(status_of "$work/image_log" P-1)); deploy input is the pushed and verified digest $deploy_input"
   else
-    bad_case "good: deploy input '$deploy_input' is not the pushed digest $good_digest"
+    bad_case "good: deploy input '$deploy_input' (pushed $good_digest); not PASS:${good_status:- none}; FAIL: $(failed_ids "$work/image_log")"
   fi
 else
   bad_case "good: the correct release did not pass (the other cases need it)"
@@ -155,8 +173,10 @@ echo; echo "== case wrong-ref: workspace is the triggering ref (main), the tag n
 checkout "$work/ws-ref" "$commit_b"
 if source_check "$work/ws-ref"; then
   bad_case "wrong-ref: source check passed on the wrong commit"
+elif [ "$(failed_ids "$work/source_log")" = "S-3" ] && [ ! -s "$work/source_output" ]; then
+  ok_case "wrong-ref: blocked by S-3 alone, before the build; no output for later steps"
 else
-  ok_case "wrong-ref: blocked before the build; no deploy input"
+  bad_case "wrong-ref: failed, but with '$(failed_ids "$work/source_log")' instead of S-3 alone"
 fi
 
 # --- case: dirty ---------------------------------------------------------
@@ -165,8 +185,10 @@ checkout "$work/ws-dirty" "refs/tags/$TAG^{commit}"
 echo "// changed after checkout" >>"$work/ws-dirty/main.go"
 if source_check "$work/ws-dirty"; then
   bad_case "dirty: source check passed on a modified workspace"
+elif [ "$(failed_ids "$work/source_log")" = "S-4" ] && [ ! -s "$work/source_output" ]; then
+  ok_case "dirty: blocked by S-4 alone, before the build; no output for later steps"
 else
-  ok_case "dirty: blocked before the build; no deploy input"
+  bad_case "dirty: failed, but with '$(failed_ids "$work/source_log")' instead of S-4 alone"
 fi
 
 # --- case: wrong-source --------------------------------------------------
@@ -178,7 +200,7 @@ if build "$work/ws-b" "$TAG" "$commit_a" "$TAG-wrongsource"; then
   "$DOCKER" buildx imagetools create --tag "$REPO:$TAG" "$REPO@$wrong_source_digest" >/dev/null 2>&1
   if image_check "$wrong_source_digest" "$commit_a"; then
     bad_case "wrong-source: verification passed an image built from another commit (deploy input $deploy_input)"
-  elif [ -z "$deploy_input" ] && grep -q 'P-1 FAIL' "$work/image_log" && ! grep -Eq '(I-1|I-2|H-1|H-2|H-3) FAIL' "$work/image_log"; then
+  elif [ -z "$deploy_input" ] && [ "$(failed_ids "$work/image_log")" = "P-1" ] && [ "$(container_calls)" -ge 2 ]; then
     ok_case "wrong-source: blocked only by P-1 (provenance revision); tag, labels, version and /health could not tell"
   else
     bad_case "wrong-source: blocked, but not by P-1 (see output)"
@@ -197,10 +219,11 @@ if build "$work/ws-good" dev "$commit_a" "$TAG-wrongversion"; then
   "$DOCKER" buildx imagetools create --tag "$REPO:$TAG" "$REPO@$wrong_version_digest" >/dev/null 2>&1
   if image_check "$wrong_version_digest" "$commit_a"; then
     bad_case "wrong-version: verification passed an image reporting dev"
-  elif [ -z "$deploy_input" ]; then
-    ok_case "wrong-version: blocked (health version is dev); no deploy input"
+  elif [ -z "$deploy_input" ] && [ "$(failed_ids "$work/image_log")" = "H-1 H-2" ] && [ "$(container_calls)" -ge 2 ] &&
+    grep -Fq '"version":"dev"' "$work/image_log"; then
+    ok_case "wrong-version: containers started and /health reported dev; blocked by H-1 and H-2 alone; no deploy input"
   else
-    bad_case "wrong-version: blocked but a deploy input was written"
+    bad_case "wrong-version: expected H-1 and H-2 alone with /health 'dev', got FAIL '$(failed_ids "$work/image_log")', deploy input '$deploy_input'"
   fi
 else
   bad_case "wrong-version: could not build the case image"
@@ -214,7 +237,7 @@ if [ -n "${good_digest:-}" ] && [ -n "${wrong_version_digest:-}" ]; then
   "$DOCKER" buildx imagetools create --tag "$REPO:$TAG" "$REPO@$wrong_version_digest" >/dev/null 2>&1
   if image_check "$good_digest" "$commit_a"; then
     bad_case "wrong-digest: verification passed a digest the tag does not name"
-  elif [ -z "$deploy_input" ] && grep -q 'I-1 FAIL' "$work/image_log" && ! grep -Eq '(I-2|H-1|H-2|H-3|P-1) FAIL' "$work/image_log"; then
+  elif [ -z "$deploy_input" ] && [ "$(failed_ids "$work/image_log")" = "I-1" ] && [ "$(container_calls)" -ge 2 ]; then
     ok_case "wrong-digest: blocked only by I-1 (the tag names another digest, though this image is correct); no deploy input"
   else
     bad_case "wrong-digest: not blocked solely by I-1, or a deploy input was written"
@@ -229,10 +252,13 @@ if [ -n "${good_digest:-}" ]; then
   absent=sha256:$(printf '0%.0s' {1..64})
   if image_check "$absent" "$commit_a"; then
     bad_case "missing-digest: verification passed a digest absent from the registry"
-  elif [ -z "$deploy_input" ] && ! grep -q 'H-1 PASS' "$work/image_log"; then
-    ok_case "missing-digest: blocked; the local image's matching /health did not count"
+  elif [ -z "$deploy_input" ] && [ "$(failed_ids "$work/image_log")" = "H-1 H-2 H-3 I-1 I-2" ] &&
+    [ "$(status_of "$work/image_log" P-1)" = "NOT AVAILABLE" ] &&
+    [ "$(container_calls)" -eq 0 ] && grep -q '^pull ' "$work/docker_calls" &&
+    [ "$(grep -c 'not run, the digest was not fetched' "$work/image_log")" -eq 2 ]; then
+    ok_case "missing-digest: I-1 and I-2 failed, H-1 and H-2 not run, H-3 failed, no container created or started (docker calls: $(cut -d' ' -f1 "$work/docker_calls" | sort | uniq -c | tr -s ' ' | tr '\n' ',')); the local image's matching /health did not count"
   else
-    bad_case "missing-digest: blocked but a local image counted"
+    bad_case "missing-digest: expected I-1, I-2, H-1, H-2, H-3 failing with no container started, got FAIL '$(failed_ids "$work/image_log")', container calls $(container_calls), deploy input '$deploy_input'"
   fi
 fi
 

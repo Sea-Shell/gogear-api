@@ -34,6 +34,34 @@ jobs:
       runs-on: ubuntu-latest
       release-enabled: true
       lint-enabled: false
+  # The pinned release workflow runs its release job only on main (or master)
+  # and otherwise reports success with empty outputs, so build and deploy would
+  # be skipped without a word. On main an empty or unrecognised `released` is a
+  # broken release step, not "nothing to release": fail the run. An explicit
+  # `false` stays a successful no-release run; a dispatch from another branch
+  # is skipped by the condition, as the release job itself is.
+  release-decision:
+    name: release-decision
+    runs-on: [ubuntu-latest]
+    needs: release
+    if: github.ref == 'refs/heads/main'
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require an explicit release decision
+        env:
+          RELEASED: ${{ needs.release.outputs.released }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          if [ "$RELEASED" != "true" ] && [ "$RELEASED" != "false" ]; then
+            echo "::error::The release job reported released='$RELEASED', not 'true' or 'false'; no release decision was made"
+            exit 1
+          fi
+          if [ "$RELEASED" = "true" ] && ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The release job reported released='true' with tag '$RELEASE_TAG', which is not vMAJOR.MINOR.PATCH"
+            exit 1
+          fi
+          echo "Release decision: released=$RELEASED"
   build:
     runs-on: [ubuntu-latest]
     # The one digest the deploy job may use: set only by the step that
@@ -129,6 +157,27 @@ jobs:
       actions: read
       contents: read
     steps:
+      # First step, before any checkout, secret, Tailscale or Kubernetes use.
+      # GitHub reports a missing job output as an empty string without failing
+      # the producing job, so the digest and tag this job received are checked
+      # here, and this step composes the one image reference of the run:
+      # k8s-deploy `images:` and the verification below both use it, so they
+      # cannot drift apart. An absent or malformed value fails the run.
+      - name: Validate release inputs and compose image reference
+        id: image
+        env:
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+          BUILD_DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Deploy input: release tag '$RELEASE_TAG' is missing or not vMAJOR.MINOR.PATCH; nothing is deployed"
+            exit 1
+          fi
+          if ! [[ "$BUILD_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Deploy input: the verified image digest '$BUILD_DIGEST' is missing or not sha256:<64 hex>; the build job did not deliver it, nothing is deployed"
+            exit 1
+          fi
+          echo "ref=${IMAGE_REGISTRY}/${IMAGE_REPOSITORY}/${IMAGE_NAME}:${RELEASE_TAG}@${BUILD_DIGEST}" >> "$GITHUB_OUTPUT"
       # Checkout repo code
       - name: Checkout repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -150,14 +199,6 @@ jobs:
       - uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5
         with:
           version: 'v1.33.4'
-      # The one image reference of this run. k8s-deploy `images:` and the
-      # verification below both use it, so they cannot drift apart.
-      - name: Compose image reference
-        id: image
-        env:
-          RELEASE_TAG: ${{ needs.release.outputs.tag }}
-          BUILD_DIGEST: ${{ needs.build.outputs.digest }}
-        run: echo "ref=${IMAGE_REGISTRY}/${IMAGE_REPOSITORY}/${IMAGE_NAME}:${RELEASE_TAG}@${BUILD_DIGEST}" >> "$GITHUB_OUTPUT"
       # Do the deploy on K8s cluster set in the above context
       - name: Deply manifests to k8s
         uses: azure/k8s-deploy@c7ebd0d5f39477a23f1b5dea0f52e6db04adf28e # v6

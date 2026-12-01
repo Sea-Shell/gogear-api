@@ -2,6 +2,8 @@ package main
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -27,11 +29,12 @@ type workflowStep struct {
 }
 
 type workflowJob struct {
-	Uses    string            `yaml:"uses"`
-	Needs   any               `yaml:"needs"`
-	If      string            `yaml:"if"`
-	Outputs map[string]string `yaml:"outputs"`
-	Steps   []workflowStep    `yaml:"steps"`
+	Uses        string            `yaml:"uses"`
+	Permissions any               `yaml:"permissions"`
+	Needs       any               `yaml:"needs"`
+	If          string            `yaml:"if"`
+	Outputs     map[string]string `yaml:"outputs"`
+	Steps       []workflowStep    `yaml:"steps"`
 }
 
 func loadReleaseWorkflow(t *testing.T) map[string]workflowJob {
@@ -318,6 +321,273 @@ func TestReleaseWorkflow_ScriptsExist(t *testing.T) {
 		info, err := os.Stat(f)
 		if err != nil || info.Size() == 0 {
 			t.Errorf("%s missing or empty: %v", f, err)
+		}
+	}
+}
+
+// --- fail-closed inputs of the deploy job and the release decision ----------
+
+// workflowEnv is the workflow-level env block (IMAGE_REGISTRY and friends).
+func workflowEnv(t *testing.T) map[string]string {
+	t.Helper()
+	raw, err := os.ReadFile(".github/workflows/release.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf struct {
+		Env map[string]string `yaml:"env"`
+	}
+	if err := yaml.Unmarshal(raw, &wf); err != nil {
+		t.Fatal(err)
+	}
+	return wf.Env
+}
+
+var needsExpr = regexp.MustCompile(`\$\{\{\s*needs\.([\w-]+)\.outputs\.(\w+)\s*\}\}`)
+
+// resolveNeeds substitutes ${{ needs.<job>.outputs.<name> }} the way Actions
+// does: an output the job never set is the empty string, not an error.
+func resolveNeeds(expr string, outputs map[string]string) string {
+	return needsExpr.ReplaceAllStringFunc(expr, func(m string) string {
+		g := needsExpr.FindStringSubmatch(m)
+		return outputs[g[1]+"."+g[2]]
+	})
+}
+
+type scriptResult struct {
+	out      string
+	exitCode int
+	ghOutput string
+}
+
+// runStepScript runs the real run: script of a workflow step with bash, the
+// step's env resolved from the given job outputs plus the workflow env.
+func runStepScript(t *testing.T, step workflowStep, outputs map[string]string) scriptResult {
+	t.Helper()
+	dir := t.TempDir()
+	ghOut := filepath.Join(dir, "github_output")
+	if err := os.WriteFile(ghOut, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", "-c", step.Run)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GITHUB_OUTPUT=" + ghOut}
+	for k, v := range workflowEnv(t) {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	for k, v := range step.Env {
+		cmd.Env = append(cmd.Env, k+"="+resolveNeeds(v, outputs))
+	}
+	out, err := cmd.CombinedOutput()
+	code := 0
+	if ee, ok := err.(*exec.ExitError); ok {
+		code = ee.ExitCode()
+	} else if err != nil {
+		t.Fatalf("run step %q: %v", step.Name, err)
+	}
+	gh, _ := os.ReadFile(ghOut)
+	return scriptResult{out: string(out), exitCode: code, ghOutput: string(gh)}
+}
+
+// reachedAfter models GitHub's step rule for a job: steps run in order, a
+// failed step ends the job, and later steps are skipped unless their `if`
+// names a status function (the tests below forbid that). It returns the
+// `uses:` actions that would run when the step at index failAt fails, or all
+// of them when failAt < 0.
+func reachedAfter(steps []workflowStep, failAt int) []string {
+	var reached []string
+	for i, s := range steps {
+		if failAt >= 0 && i > failAt {
+			break
+		}
+		if s.Uses != "" {
+			reached = append(reached, s.Uses)
+		}
+	}
+	return reached
+}
+
+func containsPrefix(list []string, prefixes ...string) bool {
+	for _, item := range list {
+		for _, p := range prefixes {
+			if strings.HasPrefix(item, p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+const (
+	goodTag    = "v4.13.0"
+	goodDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+)
+
+// BR-022 AC-9: the deploy job's first step rejects a missing or malformed
+// verified digest or release tag before any checkout, secret, Tailscale or
+// Kubernetes step can run. A job output that was never set reaches the job as
+// an empty string; the producing job still succeeds.
+func TestReleaseWorkflow_DeployRejectsMissingOrMalformedInputsBeforeAnyDeployAction(t *testing.T) {
+	deploy := loadReleaseWorkflow(t)["deploy"]
+	steps := deploy.Steps
+
+	if len(steps) == 0 || steps[0].ID != "image" || !strings.Contains(steps[0].Run, "exit 1") {
+		t.Fatalf("the deploy job's first step must be the validating image step, got %+v", steps[0])
+	}
+	// A failed step may only stop the job if nothing can bypass it.
+	for i, s := range steps {
+		for _, fn := range []string{"always()", "failure()", "cancelled()", "!success()"} {
+			if strings.Contains(s.If, fn) {
+				t.Errorf("deploy step #%d %q has if %q and could run after a failure", i, s.Name, s.If)
+			}
+		}
+	}
+	// The validating step itself touches no action, secret or cluster, so
+	// everything that does is behind it.
+	if steps[0].Uses != "" || len(steps[0].With) != 0 || strings.Contains(steps[0].Run, "kubectl") || strings.Contains(steps[0].Run, "secrets.") {
+		t.Errorf("the validating step must be a plain script, got %+v", steps[0])
+	}
+	for _, v := range steps[0].Env {
+		if strings.Contains(v, "secrets.") {
+			t.Errorf("the validating step reads a secret: %q", v)
+		}
+	}
+
+	cases := []struct {
+		name    string
+		outputs map[string]string
+		want    string // fragment of the error
+	}{
+		{"digest output missing", map[string]string{"release.tag": goodTag}, "verified image digest"},
+		{"digest empty", map[string]string{"release.tag": goodTag, "build.digest": ""}, "verified image digest"},
+		{"digest too short", map[string]string{"release.tag": goodTag, "build.digest": "sha256:abc"}, "verified image digest"},
+		{"digest wrong algorithm", map[string]string{"release.tag": goodTag, "build.digest": "sha512:" + goodDigest[7:]}, "verified image digest"},
+		{"digest upper-case hex", map[string]string{"release.tag": goodTag, "build.digest": "sha256:" + strings.ToUpper(goodDigest[7:])}, "verified image digest"},
+		{"digest with trailing space", map[string]string{"release.tag": goodTag, "build.digest": goodDigest + " "}, "verified image digest"},
+		{"digest with a second line", map[string]string{"release.tag": goodTag, "build.digest": goodDigest + "\nextra"}, "verified image digest"},
+		{"digest is a reference", map[string]string{"release.tag": goodTag, "build.digest": "docker.io/bateau/gogear-api@" + goodDigest}, "verified image digest"},
+		{"tag output missing", map[string]string{"build.digest": goodDigest}, "release tag"},
+		{"tag without v", map[string]string{"release.tag": "4.13.0", "build.digest": goodDigest}, "release tag"},
+		{"tag incomplete", map[string]string{"release.tag": "v4.13", "build.digest": goodDigest}, "release tag"},
+		{"tag with suffix", map[string]string{"release.tag": "v4.13.0-rc1", "build.digest": goodDigest}, "release tag"},
+		{"both missing", map[string]string{}, "release tag"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			res := runStepScript(t, steps[0], c.outputs)
+			if res.exitCode == 0 {
+				t.Fatalf("validation exited 0 for %v; output %q, GITHUB_OUTPUT %q", c.outputs, res.out, res.ghOutput)
+			}
+			if !strings.Contains(res.out, "::error::") || !strings.Contains(res.out, c.want) {
+				t.Errorf("error does not say what is wrong (%q): %q", c.want, res.out)
+			}
+			if res.ghOutput != "" {
+				t.Errorf("a rejected input still wrote an image reference: %q", res.ghOutput)
+			}
+			reached := reachedAfter(steps, 0)
+			if len(reached) != 0 || containsPrefix(reachedAfter(steps, 0), "azure/", "tailscale/", "actions/checkout") {
+				t.Errorf("after the failed first step these actions could still run: %v", reached)
+			}
+		})
+	}
+
+	t.Run("valid input", func(t *testing.T) {
+		res := runStepScript(t, steps[0], map[string]string{"release.tag": goodTag, "build.digest": goodDigest})
+		if res.exitCode != 0 {
+			t.Fatalf("valid input rejected: %q", res.out)
+		}
+		want := "ref=docker.io/bateau/gogear-api:" + goodTag + "@" + goodDigest + "\n"
+		if res.ghOutput != want {
+			t.Errorf("image reference = %q, want %q (the exact verified digest)", res.ghOutput, want)
+		}
+		// The rest of the job is reached, in order, and uses this reference.
+		reached := reachedAfter(steps, -1)
+		for _, a := range []string{"azure/k8s-set-context@", "tailscale/github-action@", "azure/k8s-deploy@"} {
+			if !containsPrefix(reached, a) {
+				t.Errorf("valid input does not reach %s", a)
+			}
+		}
+	})
+}
+
+// The build job reaching success with its digest output unset is exactly the
+// situation above; this pins the producing side: the digest output has one
+// source, and the deploy job needs the build job.
+func TestReleaseWorkflow_DeployConsumesOnlyTheBuildJobsDigestOutput(t *testing.T) {
+	deploy := loadReleaseWorkflow(t)["deploy"]
+	var uses []string
+	for _, s := range deploy.Steps {
+		for _, v := range s.Env {
+			if strings.Contains(v, "needs.build.outputs.") {
+				uses = append(uses, v)
+			}
+		}
+	}
+	if len(uses) == 0 {
+		t.Fatal("the deploy job does not read the build job's output")
+	}
+	for _, v := range uses {
+		if v != "${{ needs.build.outputs.digest }}" {
+			t.Errorf("deploy reads %q from the build job; only the verified digest output may feed it", v)
+		}
+	}
+}
+
+// BR-022 AC-3, AC-4: on main the release job must report an explicit decision.
+// The pinned reusable workflow skips its own release job outside main/master
+// and then reports success with empty outputs, which would otherwise look
+// exactly like "nothing to release".
+func TestReleaseWorkflow_ReleaseDecisionMustBeExplicitOnMain(t *testing.T) {
+	jobs := loadReleaseWorkflow(t)
+	dec, ok := jobs["release-decision"]
+	if !ok {
+		t.Fatal("no release-decision job")
+	}
+	if strings.Join(needsList(dec), ",") != "release" {
+		t.Errorf("release-decision needs %v, want release", dec.Needs)
+	}
+	if dec.If != "github.ref == 'refs/heads/main'" {
+		t.Errorf("release-decision if = %q; it must check every run on main and nothing it could skip there", dec.If)
+	}
+	if m, ok := dec.Permissions.(map[string]any); !ok || len(m) != 0 {
+		t.Errorf("release-decision permissions = %v, want none", dec.Permissions)
+	}
+	for _, j := range []string{"build", "deploy"} {
+		if jobs[j].If != "needs.release.outputs.released == 'true'" {
+			t.Errorf("job %s if = %q; the explicit no-release path must still skip it", j, jobs[j].If)
+		}
+	}
+	if len(dec.Steps) != 1 || strings.Contains(dec.Steps[0].If, "()") {
+		t.Fatalf("release-decision steps = %+v", dec.Steps)
+	}
+	step := dec.Steps[0]
+	out := func(released, tag string) map[string]string {
+		return map[string]string{"release.released": released, "release.tag": tag}
+	}
+
+	ok1 := []struct{ name, released, tag string }{
+		{"explicit no release, tag is the old latest", "false", "v4.9.6"},
+		{"explicit no release, no tag", "false", ""},
+		{"release with a tag", "true", goodTag},
+	}
+	for _, c := range ok1 {
+		if res := runStepScript(t, step, out(c.released, c.tag)); res.exitCode != 0 {
+			t.Errorf("%s: rejected: %q", c.name, res.out)
+		}
+	}
+	bad := []struct{ name, released, tag string }{
+		{"released output missing", "", ""},
+		{"released output missing, tag present", "", goodTag},
+		{"released unrecognised", "maybe", goodTag},
+		{"released wrong case", "True", goodTag},
+		{"released numeric", "1", goodTag},
+		{"released with space", "true ", goodTag},
+		{"release without a tag", "true", ""},
+		{"release with a malformed tag", "true", "4.13.0"},
+	}
+	for _, c := range bad {
+		res := runStepScript(t, step, out(c.released, c.tag))
+		if res.exitCode == 0 || !strings.Contains(res.out, "::error::") {
+			t.Errorf("%s: accepted (exit %d): %q", c.name, res.exitCode, res.out)
 		}
 	}
 }
