@@ -36,7 +36,7 @@ func normalizeTopCategoryIcon(value string) string {
 // @Tags			Top Category
 // @Accept			json
 // @Produce		json
-// @Param			topCategoryID	path		int	true	"Unique ID of top category you want to get"
+// @Param			topCategory	path		int	true	"Unique ID of top category you want to get"
 // @Success		200				{object}	models.GearTopCategory
 // @Failure		default			{object}	models.Error
 // @Router			/api/v1/topCategory/{topCategory}/get [get]
@@ -256,7 +256,7 @@ func ListTopCategory(c *gin.Context) {
 // @Tags			Top Category
 // @Accept			json
 // @Produce		json
-// @Param			topCategoryID	path		int						true	"Unique ID of top category you want to update"
+// @Param			topCategory	path		int						true	"Unique ID of top category you want to update"
 // @Param			request			body		models.GearTopCategory	true	"Request body"
 // @Success		200				{object}	models.Status			"status: success when all goes well"
 // @Failure		default			{object}	models.Error

@@ -354,7 +354,7 @@ const docTemplate = `{
                     {
                         "type": "integer",
                         "description": "Unique ID of category you want to update",
-                        "name": "categoryID",
+                        "name": "category",
                         "in": "path",
                         "required": true
                     },
@@ -3238,7 +3238,7 @@ const docTemplate = `{
                     {
                         "type": "integer",
                         "description": "Unique ID of top category you want to get",
-                        "name": "topCategoryID",
+                        "name": "topCategory",
                         "in": "path",
                         "required": true
                     }
@@ -3281,7 +3281,7 @@ const docTemplate = `{
                     {
                         "type": "integer",
                         "description": "Unique ID of top category you want to update",
-                        "name": "topCategoryID",
+                        "name": "topCategory",
                         "in": "path",
                         "required": true
                     },
@@ -3453,7 +3453,7 @@ const docTemplate = `{
                     {
                         "type": "integer",
                         "description": "Unique ID of userGear you want to update",
-                        "name": "userGear",
+                        "name": "usergear",
                         "in": "path",
                         "required": true
                     }

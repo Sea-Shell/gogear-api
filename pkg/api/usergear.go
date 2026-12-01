@@ -358,7 +358,7 @@ func UpdateUserGear(c *gin.Context) {
 //	@Tags			User gear
 //	@Accept			json
 //	@Produce		json
-//	@Param			userGear	path		int				true	"Unique ID of userGear you want to update"
+//	@Param			usergear	path		int				true	"Unique ID of userGear you want to update"
 //	@Success		200			{object}	models.Status	"status: success when all goes well"
 //	@Failure		default		{object}	models.Error
 //	@Router			/api/v1/usergear/registration/{usergear}/delete [delete]

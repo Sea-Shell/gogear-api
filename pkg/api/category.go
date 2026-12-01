@@ -289,7 +289,7 @@ func ListCategory(c *gin.Context) {
 // @Tags			Category
 // @Accept			json
 // @Produce		json
-// @Param			categoryID	path		int					true	"Unique ID of category you want to update"
+// @Param			category	path		int					true	"Unique ID of category you want to update"
 // @Param			request		body		models.GearCategoryInput	true	"Request body"
 // @Success		200			{object}	models.Status		"status: success when all goes well"
 // @Failure		default		{object}	models.Error

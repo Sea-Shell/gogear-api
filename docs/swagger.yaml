@@ -1147,7 +1147,7 @@ paths:
       parameters:
       - description: Unique ID of category you want to update
         in: path
-        name: categoryID
+        name: category
         required: true
         type: integer
       - description: Request body
@@ -3244,7 +3244,7 @@ paths:
       parameters:
       - description: Unique ID of top category you want to get
         in: path
-        name: topCategoryID
+        name: topCategory
         required: true
         type: integer
       produces:
@@ -3274,7 +3274,7 @@ paths:
       parameters:
       - description: Unique ID of top category you want to update
         in: path
-        name: topCategoryID
+        name: topCategory
         required: true
         type: integer
       - description: Request body
@@ -3572,7 +3572,7 @@ paths:
       parameters:
       - description: Unique ID of userGear you want to update
         in: path
-        name: userGear
+        name: usergear
         required: true
         type: integer
       produces:
