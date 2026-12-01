@@ -148,16 +148,7 @@ func ListTopCategory(c *gin.Context) {
 	baseCountQuery := "SELECT COUNT(*) FROM gear_top_category"
 	countQuery := baseCountQuery + whereClause
 
-	var totalCount int
-	err = db.QueryRow(countQuery, params...).Scan(&totalCount)
-	if err != nil {
-		log.Errorf("Error getting GearCount database: %#v", err)
-		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-		return
-	}
-
 	start := strconv.Itoa((pageInt - 1) * limitInt)
-	totalPages := int(math.Ceil(float64(totalCount) / float64(limitInt)))
 
 	startInt, err := strconv.Atoi(start)
 	if err != nil {
@@ -176,14 +167,6 @@ func ListTopCategory(c *gin.Context) {
 
 	log.Debugf("Query: %s", query)
 
-	rows, err := db.Query(query, params...)
-	if err != nil {
-		log.Errorf("Query error: %#v", err.Error())
-		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-		return
-	}
-	defer rows.Close()
-
 	dest, err := utils.GetScanFields(paramTopCategory)
 	if err != nil {
 		log.Errorf("Error getting destination arguments: %#v", err)
@@ -191,33 +174,39 @@ func ListTopCategory(c *gin.Context) {
 		return
 	}
 
+	// The count and the page are read from one snapshot, so an archive that
+	// commits between them cannot give a response whose total belongs to one
+	// state and whose page to another (ADR-005 D-8, OC-002 G-4).
+	ctx := c.Request.Context()
+	var totalCount int
 	var gearTopCategoryList []models.GearTopCategory
-
-	for rows.Next() {
-		err = rows.Scan(dest...)
+	err = readSnapshot(ctx, db, func(q sqlRunner) error {
+		if err := q.QueryRowContext(ctx, countQuery, params...).Scan(&totalCount); err != nil {
+			return err
+		}
+		rows, err := q.QueryContext(ctx, query, params...)
 		if err != nil {
-			if err == sql.ErrNoRows {
-				log.Errorf("No gear found")
-				c.IndentedJSON(http.StatusNotFound, models.Error{Error: "No results"})
-				return
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			if err := rows.Scan(dest...); err != nil {
+				return err
 			}
-			log.Errorf("Scan error: %#v", err)
-			c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-			return
+			for i := 0; i < reflect.TypeOf(paramTopCategory).NumField(); i++ {
+				reflect.ValueOf(&paramTopCategory).Elem().Field(i).Set(reflect.ValueOf(dest[i]).Elem())
+			}
+			gearTopCategoryList = append(gearTopCategoryList, paramTopCategory)
 		}
-
-		for i := 0; i < reflect.TypeOf(paramTopCategory).NumField(); i++ {
-			reflect.ValueOf(&paramTopCategory).Elem().Field(i).Set(reflect.ValueOf(dest[i]).Elem())
-		}
-
-		gearTopCategoryList = append(gearTopCategoryList, paramTopCategory)
-	}
-
-	if err := rows.Err(); err != nil {
-		log.Errorf("Row iteration error: %#v", err)
+		return rows.Err()
+	})
+	if err != nil {
+		log.Errorf("Error reading top category list: %#v", err)
 		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
 		return
 	}
+	totalPages := int(math.Ceil(float64(totalCount) / float64(limitInt)))
 
 	payload := models.ResponsePayload{
 		TotalItemCount: totalCount,
