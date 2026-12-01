@@ -22,7 +22,7 @@ import (
 // own gear that is not a contribution all answer with the same 404 (OC-002
 // G-1, G-2).
 //
-// The review routes are not part of this file. The write behind replace is
+// The admins' review routes are in contribution_review.go. The write behind replace is
 // replaceContribution (contribution_close.go).
 //
 // The routes decide only from the state under their own transaction lock

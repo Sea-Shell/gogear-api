@@ -20,15 +20,15 @@ import (
 //
 // What is real and what is not:
 //
-//   - These functions are NOT reached through an API: the review routes do not
-//     exist. Every test calls the function inside the same inTx the routes
-//     will use, on a file database opened with utils.SQLiteDSN (BEGIN
+//   - These tests call the functions directly; the review routes that reach them
+//     are tested through HTTP in contribution_review_test.go. Every test calls
+//     the function inside the same inTx the routes use, on a file database opened with utils.SQLiteDSN (BEGIN
 //     IMMEDIATE, foreign keys on, WAL, every trigger and CHECK of migration
 //     000013 in force). The decision order of ADR-005 D-7 (401 and 403, the
 //     source's 404, the observation and same-round rule, erasure evidence, the
-//     409 body) is not built and not tested here; T-D1 to T-D8, T-D13 and
-//     T-D15 to T-D25 need the routes and are NOT covered. The concurrency test
-//     below runs two real transactions against one file; it is not an HTTP race.
+//     409 body) is not tested here; see contribution_review_test.go. The
+//     concurrency test below runs two real transactions against one file; it is
+//     not an HTTP race.
 //   - The contribution, its registrations, A's loadout, items, bags, ticks and
 //     containers are created through the real routes (newCLWorld). Everything
 //     read after the call (catalog and maker reads as B and as an admin, the

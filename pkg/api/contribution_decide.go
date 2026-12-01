@@ -14,7 +14,7 @@ import (
 // approve and decline (BR-033 AC-3, AC-5 and AC-6; ADR-005 D-1 "Admin
 // transitions"). The third decision, merge, deletes the source and is
 // closeContribution (contribution_close.go), which needs nothing added here.
-// The review routes that will call these writes are not registered yet.
+// The review routes that call these writes are in contribution_review.go.
 //
 // Like closeContribution, they run inside a transaction the caller already
 // holds (BEGIN IMMEDIATE) and only write. They re-check the one precondition of
@@ -23,7 +23,7 @@ import (
 // never as a client refusal. The decision order of ADR-005 D-7 (401 and 403,
 // the source's 404, the same-round rule against the observation, the erasure
 // evidence, the 409 body, the blank-reason 400 between them) is the route's job
-// and is not here. Neither write touches the review round: a round names one
+// (contribution_review.go) and is not here. Neither write touches the review round: a round names one
 // waiting period and only an entry into waiting changes it (D-1), so the round
 // survives both decisions, as does everything the contributor or any user
 // provided: registrations, loadouts and items, the creator, the weight and its

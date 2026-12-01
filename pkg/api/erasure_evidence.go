@@ -20,11 +20,12 @@ import (
 //
 // What is here: the registry (one per router), the request-scoped slot with
 // its observation, the rule that reads the evidence, and the capture the two
-// deletion surfaces call. What is not here: the review handlers that will
-// register slots (none exist yet, so no slot exists and every capture finds
-// nothing to do), and the decision order of D-7 that reads the rule.
+// deletion surfaces call. What is not here: the review handlers that register
+// the slots, and the decision order of D-7 that reads the rule
+// (contribution_review.go). Without a review request in flight no slot exists
+// and every capture finds nothing to do.
 //
-// Lifecycle of a review decision, for the handler that will use this:
+// Lifecycle of a review decision, as the review handlers use it:
 //
 //	slot, err := reg.observeReview(ctx, db, gearID) // register, then observe
 //	if err != nil { ... }

@@ -33,9 +33,9 @@ import (
 //     operations are real where a route or function exists (new-gear, submit,
 //     registration delete, closeContribution and replaceContribution called in
 //     inTx) and SQL where none exists (approve and decline).
-//   - Still due, with the review handlers: the 409/404 answers themselves, the
-//     pause seam between observation and lock, and T-D1 to T-D8, T-D15 to
-//     T-D23 through HTTP. T-D25 below is the structural inventory only.
+//   - The 409/404 answers themselves, the pause seam between observation and
+//     lock, and T-D1 to T-D8, T-D15 to T-D23 through HTTP are in
+//     contribution_review_test.go. T-D25 below is the structural inventory only.
 
 func (r *erasureEvidenceRegistry) evidenceOf(s *reviewSlot) erasureEvidence {
 	r.mu.Lock()

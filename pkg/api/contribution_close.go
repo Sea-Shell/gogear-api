@@ -14,9 +14,9 @@ import (
 // approved gear: an admin's merge and a contributor's replace (ADR-005 D-4
 // steps 2, 3, 5 and 6; ARS-001 section 4, milestone D; BR-033 AC-4 and AC-8;
 // BR-034 AC-3). The contributor's replace route (ReplaceContribution in
-// contribution.go) is registered and calls replaceContribution; the admin merge
-// route is not registered yet. This file holds the part that is settled and
-// shared, so the routes stay thin.
+// contribution.go) calls replaceContribution and the admin merge route
+// (MergeContribution in contribution_review.go) calls closeContribution. This
+// file holds the part that is shared, so the routes stay thin.
 //
 // What is here, and what is deliberately not:
 //
@@ -30,11 +30,9 @@ import (
 //   - mergeTarget, replaceTarget and replaceContribution carry the refusal
 //     rules that do not depend on a review observation (BR-033 AC-4, ARS-001
 //     "Contributor-route order").
-//   - Not here: the review decision order of ADR-005 D-7 (it needs the
-//     observation, the round comparison and the erasure-evidence slots, which
-//     are not built), the route handlers, and anything that follows the open
-//     owner questions (Loom 26789a61 on a fresh admin decision, 8b62ea71 on
-//     deleting makers and categories used only by hidden gear).
+//   - Not here: the review decision order of ADR-005 D-7 (the observation, the
+//     round comparison, the erasure evidence and the LP9 refusal; it is
+//     judgeReviewSource in contribution_review.go) and the route handlers.
 //   - Step 4 of D-4 (a product code passes to G when G has none, BR-035 AC-6)
 //     belongs to milestone E: gear.gearProductCode does not exist before
 //     migration 000014, so there is nothing to copy yet. It must be added to
