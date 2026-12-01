@@ -40,7 +40,7 @@ A release run that passes shows these facts, and only these:
 1. Before and after the build, the workspace was the commit the release tag names, with no modified, untracked or ignored file and no stored Git credentials (S-1 to S-6).
 2. The pinned build action was given that workspace as an explicit path context (`context: .`, pinned by the workflow test), not its default Git-ref context.
 3. The registry's tag named the digest the build reported (I-1), and a container started from exactly that digest served `/health` with HTTP 200, the existing fields and `version` equal to the tag, with and without conflicting launch settings (H-1 to H-3).
-4. That same digest, and no other, is what the deploy job received and deployed.
+4. That same digest, and no other, is what the deploy job received and deployed. The deploy job's first step checks that the digest and the tag it received are present and well formed, before any checkout, secret, Tailscale or Kubernetes step.
 
 It does **not** show, as an independent fact, that the image's contents were built from the tagged commit. Facts 1 and 2 establish the build input by construction and rely on the pinned action behaving as documented. The OCI labels are written by the workflow from the verified checkout, so they repeat fact 1 and are not proof. P-1 (BuildKit's recorded revision) is the only post-build evidence about the source; it is supplemental: a missing revision is `NOT AVAILABLE` and does not decide, a present different or `-dirty` revision fails the run.
 
@@ -76,7 +76,13 @@ The `build` job's checkout of `refs/tags/<tag>` sets `persist-credentials: false
 
 A container is never started unless I-2 fetched the digest, so a local image under the same name cannot stand in. Every check is reported; the script exits 1 if any is not PASS, and writes `digest=<digest>` to `GITHUB_OUTPUT` only when none failed. P-1 is `NOT AVAILABLE` (not a failure) when the provenance has no revision; it fails when a revision is present and is not the tagged commit, or carries a `-dirty` suffix.
 
-The `build` job's single output is `digest: ${{ steps.verify_image.outputs.digest }}`. A failed verification fails the job; the deploy job `needs: build` with a condition that has no status function, so GitHub's implicit `success()` skips it. The deploy job composes `<repo>:<tag>@<digest>` from that output exactly as before and never resolves a tag itself.
+The `build` job's single output is `digest: ${{ steps.verify_image.outputs.digest }}`. A failed verification fails the job; the deploy job `needs: build` with a condition that has no status function, so GitHub's implicit `success()` skips it. The deploy job never resolves a tag itself.
+
+**Deploy input check.** A job output that was never set reaches a consuming job as an empty string, and the producing job still succeeds, so "the build job succeeded" does not prove that it delivered a digest. The deploy job's first step (`Validate release inputs and compose image reference`, id `image`) requires the release tag to match `^v[0-9]+\.[0-9]+\.[0-9]+$` and the digest to match `^sha256:[0-9a-f]{64}$`, prints a clear `::error::` and exits 1 otherwise, and only then composes `<repo>:<tag>@<digest>` as before. It is a plain script with no action, secret or cluster access, and it is first, so a failure ends the job before the checkout, kubeconfig, Tailscale, kubectl, k8s-deploy and pod-verification steps; no deploy step has an `if` that could bypass a failure. The run fails; the job is not merely skipped. The exact verified digest is passed through unchanged.
+
+### Release decision on main
+
+The pinned release workflow (nrkno v5.1.6, `a68fb147`) runs its `release` job only when `inputs.release-enabled` is true and `github.ref` is `refs/heads/main` or `refs/heads/master`; otherwise that job is skipped and the calling job still succeeds with empty outputs. On a push to `main` the action sets `released` to `'true'` or `'false'`. An empty or other value there means the release step broke, but build and deploy, guarded by `released == 'true'`, would be skipped and the run would end green, looking like "nothing to release". The new `release-decision` job (`needs: release`, `if: github.ref == 'refs/heads/main'`, `permissions: {}`) fails the run unless `released` is exactly `true` or `false`, and, for `true`, the tag is well formed. An explicit `false` is still a successful no-release run (BR-022 AC-3); build and deploy still skip on it. A dispatch from another branch skips the decision job, as the pinned release job is skipped there. Assessment: this closes the part of the reviewer's concern that is inside this change, a missing decision on `main`. It does not change the release rules, the trigger or what counts as releasable; whether a dispatch from a non-main branch should be an error is a policy choice left as it was.
 
 The build job has no registry push after the build step, and the deploy job does not use `latest`.
 
@@ -84,7 +90,7 @@ The deploy job's checkout also sets `persist-credentials: false`; it only reads 
 
 ### 4. What is deliberately unchanged
 
-Full-SHA pinning of every action, job permissions, the `push` to `main` trigger, `released == 'true'` guards, the concurrency group, the nrkno release job, `verify-deployed-pod.sh` (D-11), attestations, the build cache, the registry tags and the single build-step push, and migration backups. The Dockerfile is unchanged.
+Full-SHA pinning of every action, the permissions of the existing jobs, the `push` to `main` trigger, `released == 'true'` guards, the concurrency group, the nrkno release job, `verify-deployed-pod.sh` (D-11), attestations, the build cache, the registry tags and the single build-step push, and migration backups. The Dockerfile is unchanged.
 
 ## Requirement map
 
@@ -95,12 +101,13 @@ Full-SHA pinning of every action, job permissions, the `push` to `main` trigger,
 | BR-039 AC-3 | §1 | `health_test.go` (field set and values, Swagger `info.version` `1.0`); Swagger drift check |
 | BR-022 AC-9 source | §2 S-1 to S-6, explicit context | `verify-release-source_test.sh`; `release_workflow_test.go`; rehearsal wrong-ref and dirty |
 | BR-022 AC-9 digest and version | §3 I-1, I-2, H-1 to H-3, single verified output | `verify-release-image_test.sh`; `release_workflow_test.go`; rehearsal wrong-version, wrong-digest, missing-digest |
-| BR-022 AC-9 blocks deploy | job output and `needs` | `release_workflow_test.go`; rehearsal "no deploy input" per failing case |
+| BR-022 AC-9 blocks deploy | job output and `needs`; the deploy job's first-step input check | `release_workflow_test.go` (runs the workflow's real validation script on missing and malformed outputs); rehearsal "no deploy input" per failing case |
+| BR-022 AC-3, AC-4 on main | `release-decision` job | `release_workflow_test.go` (runs its script on missing, unrecognised, `true` and `false` values) |
 | BR-022 AC-6 | unchanged pins | `release_workflow_test.go` pin test |
 
 ## Evidence
 
-Tests that run in CI: `go test ./...` (`health_test.go`, `release_workflow_test.go`), `verify-release-source_test.sh` (real Git repositories), `verify-release-image_test.sh` (stub `docker` and `curl`). Each was shown to fail when the check it covers was removed.
+Tests that run in CI: `go test ./...` (`health_test.go`; `release_workflow_test.go`, which also executes the deploy job's validation step and the release-decision step from the real `release.yaml` with Actions' missing-output semantics and models the step order), `verify-release-source_test.sh` (real Git repositories), `verify-release-image_test.sh` (stub `docker` and `curl`). Each was shown to fail when the check it covers was removed.
 
 Rehearsal: `.github/scripts/rehearse-release-path.sh` ran the real scripts with a docker CLI 29.10.1 and Buildx v0.39.1 against Podman 5.7.0's Docker-compatible API, BuildKit v0.35.1 (`moby/buildkit:buildx-stable-1`, the image `docker/setup-buildx-action` uses) and a throwaway `registry:3` on `127.0.0.1:5055`. Nothing was pushed outside the machine. Results, with the exact commit, are in the implementation handback and the review request; the rehearsal is not part of CI.
 
@@ -118,4 +125,5 @@ What the rehearsal showed about the original defect: an image built from another
 - The build job runs a container: it needs a Docker daemon (present on `ubuntu-latest`) and about a minute for the two starts.
 - A post-build S-4 failure would also come from a step that writes into the workspace; none of the pinned actions is known to.
 - Two additional label keys exist on the image.
+- The deploy job's first step and the release-decision job add one short runner each (about seconds); neither needs a secret.
 - A failed verification can leave the release tag and `latest` in the registry, exactly as a failed run could before; the deploy never reads them.
