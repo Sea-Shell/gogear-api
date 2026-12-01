@@ -8,7 +8,7 @@ timestamp: 2026-12-01T00:00:00Z
 
 # ARD-002 — Release build identity: `/health` version and pre-deploy image verification
 
-**Status:** Implemented on branch `feat/release-build-identity`; not merged, not released, not run on a GitHub runner. Written by the implementer from the architect's binding summary of 2026-12-01 (the architect's session transcript was not readable from the implementing session); the architect is asked to confirm it, in particular the two points under "Open points". Independent review is pending. This document does not change [BR-039](/docs/requirements/requirements/br-039-health-reports-running-build-version.md), [BR-022](/docs/requirements/requirements/br-022-merge-to-main-releases-and-deploys.md) AC-9 or [ADR-002](/docs/architecture/decisions/adr-002-zero-touch-release-deploy-and-seeding.md). It adds no signing, SBOM, readiness check or Kubernetes access.
+**Status:** Implemented on branch `feat/release-build-identity`; not merged, not released, not run on a GitHub runner. The architect decided the two points the first draft left open on 2026-12-01 (Loom session `ses_dccc3ce15ffebtQa2JbBB1i4Ry`): P-1 stays supplemental, and the baseline `latest` push is kept; both are recorded under "Decisions taken". Independent review is pending. This document does not change [BR-039](/docs/requirements/requirements/br-039-health-reports-running-build-version.md), [BR-022](/docs/requirements/requirements/br-022-merge-to-main-releases-and-deploys.md) AC-9 or [ADR-002](/docs/architecture/decisions/adr-002-zero-touch-release-deploy-and-seeding.md). It adds no signing, SBOM, readiness check or Kubernetes access.
 
 ## In brief
 
@@ -16,9 +16,9 @@ timestamp: 2026-12-01T00:00:00Z
 
 **Why this design:** The release workflow checked out the tag but left the build action's default context, which is the Git ref that triggered the run, and the deploy used whatever digest the build step reported. A wrong source or a wrong version was therefore deployable, and a post-deploy check could only notice afterwards. Proving the identity before the deploy needs only the registry and a container runtime, both already on the runner.
 
-**Normal example:** A merge releases `v4.13.0` on commit `a1b2…`. `verify-release-source.sh` finds HEAD = `a1b2…`, a clean workspace and no stored credentials. The image is built and pushed as `docker.io/bateau/gogear-api:v4.13.0` with digest `sha256:5b44…`. The registry still names `5b44…` for the tag; that digest carries labels for `v4.13.0` and `a1b2…`; a container started from `…@sha256:5b44…` answers `/health` with `"version":"v4.13.0"`, also when started with a conflicting `VERSION`. The step writes `digest=sha256:5b44…`, `latest` is moved to it, and the deploy job applies `…:v4.13.0@sha256:5b44…`.
+**Normal example:** A merge releases `v4.13.0` on commit `a1b2…`. `verify-release-source.sh` finds HEAD = `a1b2…`, a clean workspace and no stored credentials. The image is built and pushed as `docker.io/bateau/gogear-api:v4.13.0` with digest `sha256:5b44…`. The registry still names `5b44…` for the tag; that digest carries labels for `v4.13.0` and `a1b2…`; a container started from `…@sha256:5b44…` answers `/health` with `"version":"v4.13.0"`, also when started with a conflicting `VERSION`. The step writes `digest=sha256:5b44…`, and the deploy job applies `…:v4.13.0@sha256:5b44…`.
 
-**Most important limits:** Source identity before the build is proven by the checked-out workspace plus an explicit context, not by inspecting the image's contents. The BuildKit provenance check is supplemental and was only exercised on a local Buildx, not on a GitHub runner (see "Open points"). `/health` reports the build, not readiness.
+**Most important limits:** What a passing run shows is stated exactly in "The claim" below, and it is not an independently attested statement of the image's source. The BuildKit provenance check is supplemental and was only exercised on a local Buildx, not on a GitHub runner. `/health` reports the build, not readiness.
 
 ## Derived from
 
@@ -33,6 +33,19 @@ timestamp: 2026-12-01T00:00:00Z
 
 `endpoints.ReturnHealth(version)` returns a handler that serves the existing fields plus `version`. `newRouter` passes `appVersion`, the variable the linker sets from the Dockerfile's `ARG VERSION` (default `dev`). The value is fixed when the router is built; nothing reads the environment at request time, so launch settings cannot replace it. An empty embedded value reports `dev`. `models.Health` gets `Version`, and Swagger is regenerated with swag v1.16.6 (the version CI's drift check uses); `info.version` stays `1.0`.
 
+### The claim
+
+A release run that passes shows these facts, and only these:
+
+1. Before and after the build, the workspace was the commit the release tag names, with no modified, untracked or ignored file and no stored Git credentials (S-1 to S-6).
+2. The pinned build action was given that workspace as an explicit path context (`context: .`, pinned by the workflow test), not its default Git-ref context.
+3. The registry's tag named the digest the build reported (I-1), and a container started from exactly that digest served `/health` with HTTP 200, the existing fields and `version` equal to the tag, with and without conflicting launch settings (H-1 to H-3).
+4. That same digest, and no other, is what the deploy job received and deployed.
+
+It does **not** show, as an independent fact, that the image's contents were built from the tagged commit. Facts 1 and 2 establish the build input by construction and rely on the pinned action behaving as documented. The OCI labels are written by the workflow from the verified checkout, so they repeat fact 1 and are not proof. P-1 (BuildKit's recorded revision) is the only post-build evidence about the source; it is supplemental: a missing revision is `NOT AVAILABLE` and does not decide, a present different or `-dirty` revision fails the run.
+
+**Residual risk and revisit triggers.** A defect in the pinned build action, Buildx or BuildKit that built something other than the given context would pass all checks except, possibly, P-1. Revisit this design when `docker/build-push-action`, `docker/setup-buildx-action`, the BuildKit image or the Dockerfile base pins change, and whenever P-1 reports a mismatch (treat it as a possible source defect, not as noise). The first production run is the first evidence from a GitHub runner.
+
 ### 2. Build input
 
 The `build` job's checkout of `refs/tags/<tag>` sets `persist-credentials: false`. `verify-release-source.sh` runs right after it (before any registry login) and again after the build. Its checks:
@@ -46,7 +59,7 @@ The `build` job's checkout of `refs/tags/<tag>` sets `persist-credentials: false
 | S-5 | the local Git config holds `http.*.extraheader` or `credential.*` entries, or a remote URL embeds credentials |
 | S-6 (second run) | `HEAD` is not the commit the first run verified |
 
-`docker/build-push-action` gets `context: .` and `file: ./Dockerfile`: the verified workspace, not the action's default Git-ref context. The image is labelled `org.opencontainers.image.version=<tag>` and `org.opencontainers.image.revision=<commit>`. Only `<tag>` is pushed by the build step. `provenance`, `sbom` and the build cache settings are untouched, so attestations stay as before.
+`docker/build-push-action` gets `context: .` and `file: ./Dockerfile`: the verified workspace, not the action's default Git-ref context. The image is labelled `org.opencontainers.image.version=<tag>` and `org.opencontainers.image.revision=<commit>` (a record, not proof; see "The claim"). `provenance`, `sbom` and the build cache settings are untouched, so attestations stay as before. The tags are the baseline ones, pushed by this one step: the release tag and `latest`. A failed verification therefore leaves both in the registry; nothing deploys either.
 
 ### 3. Image verification
 
@@ -65,13 +78,13 @@ A container is never started unless I-2 fetched the digest, so a local image und
 
 The `build` job's single output is `digest: ${{ steps.verify_image.outputs.digest }}`. A failed verification fails the job; the deploy job `needs: build` with a condition that has no status function, so GitHub's implicit `success()` skips it. The deploy job composes `<repo>:<tag>@<digest>` from that output exactly as before and never resolves a tag itself.
 
-After verification, `docker buildx imagetools create --tag <repo>:latest <repo>@<digest>` moves `latest` to the verified digest. Before this change the build pushed `latest` together with the version tag, so a bad image would also have become `latest`. The deploy job does not use `latest`.
+The build job has no registry push after the build step, and the deploy job does not use `latest`.
 
 The deploy job's checkout also sets `persist-credentials: false`; it only reads the manifests and the verifier script.
 
 ### 4. What is deliberately unchanged
 
-Full-SHA pinning of every action, job permissions, the `push` to `main` trigger, `released == 'true'` guards, the concurrency group, the nrkno release job, `verify-deployed-pod.sh` (D-11), attestations, the build cache and migration backups. The Dockerfile is unchanged.
+Full-SHA pinning of every action, job permissions, the `push` to `main` trigger, `released == 'true'` guards, the concurrency group, the nrkno release job, `verify-deployed-pod.sh` (D-11), attestations, the build cache, the registry tags and the single build-step push, and migration backups. The Dockerfile is unchanged.
 
 ## Requirement map
 
@@ -89,14 +102,15 @@ Full-SHA pinning of every action, job permissions, the `push` to `main` trigger,
 
 Tests that run in CI: `go test ./...` (`health_test.go`, `release_workflow_test.go`), `verify-release-source_test.sh` (real Git repositories), `verify-release-image_test.sh` (stub `docker` and `curl`). Each was shown to fail when the check it covers was removed.
 
-Rehearsal: `.github/scripts/rehearse-release-path.sh` ran the real scripts with a docker CLI 29.10.1 and Buildx v0.39.1 against Podman 5.7.0's Docker-compatible API, BuildKit v0.35.1 (`moby/buildkit:buildx-stable-1`, the image `docker/setup-buildx-action` uses) and a throwaway `registry:3` on `127.0.0.1:5055`. Nothing was pushed outside the machine. Results are in the implementation handback, with the exact commit.
+Rehearsal: `.github/scripts/rehearse-release-path.sh` ran the real scripts with a docker CLI 29.10.1 and Buildx v0.39.1 against Podman 5.7.0's Docker-compatible API, BuildKit v0.35.1 (`moby/buildkit:buildx-stable-1`, the image `docker/setup-buildx-action` uses) and a throwaway `registry:3` on `127.0.0.1:5055`. Nothing was pushed outside the machine. Results, with the exact commit, are in the implementation handback and the review request; the rehearsal is not part of CI.
 
-What the rehearsal showed about the original defect: an image built from another commit, given the release tag as `VERSION` and the tagged commit as its label, passed the tag, label, `/health` and image-ID checks; only P-1 (the provenance revision) distinguished it. Prevention (S-1 to S-6 and the explicit context) therefore carries the guarantee, and P-1 is the only post-build evidence that the pushed image came from another commit.
+What the rehearsal showed about the original defect: an image built from another commit, given the release tag as `VERSION` and the tagged commit as its label, passed the tag, label, `/health` and image-ID checks; only P-1 (the provenance revision) distinguished it. Prevention (S-1 to S-6 and the explicit context) therefore carries the guarantee, and P-1 is the only post-build evidence about the source.
 
-## Open points for the architect
+## Decisions taken (architect, 2026-12-01)
 
-1. **P-1 on the production runner is unverified.** Path-context provenance recorded the checkout's revision at `buildkit_metadata.vcs.revision` and `request.args["vcs:revision"]` on Buildx v0.39.1 with `--provenance=mode=min`, the default for a push. The runner's Buildx version may differ. P-1 therefore fails only on a present, different revision and is `NOT AVAILABLE` otherwise; no gate depends on it being present. If the architect wants P-1 required, or removed, that is a decision for the architect, and the first production run is the first runner evidence.
-2. **`latest` moves after verification (new behavior).** It keeps `latest` from pointing at an image that failed. The cost is one extra registry operation in the build job; a failure of it fails the release before the deploy.
+1. **P-1 stays supplemental.** It fails the run only on a present revision that differs from the tagged commit or carries `-dirty`; a missing revision is `NOT AVAILABLE` and does not decide. No gate depends on provenance being present. It was observed on Buildx v0.39.1 with `--provenance=mode=min` (`buildkit_metadata.vcs.revision`, `request.args["vcs:revision"]`) and has not been observed on a GitHub runner.
+2. **The baseline `latest` push is kept.** The build step pushes the release tag and `latest` together, as before this change; there is no promotion step. The first draft of this document moved `latest` after verification; that was withdrawn.
+3. **The exact claim and its residual risk** are the ones in "The claim". No source attestation, signing or SBOM is added.
 
 ## Consequences
 
@@ -104,3 +118,4 @@ What the rehearsal showed about the original defect: an image built from another
 - The build job runs a container: it needs a Docker daemon (present on `ubuntu-latest`) and about a minute for the two starts.
 - A post-build S-4 failure would also come from a step that writes into the workspace; none of the pinned actions is known to.
 - Two additional label keys exist on the image.
+- A failed verification can leave the release tag and `latest` in the registry, exactly as a failed run could before; the deploy never reads them.
