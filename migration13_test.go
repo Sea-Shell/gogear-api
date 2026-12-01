@@ -616,7 +616,9 @@ func TestMigration13ReservesLegacyReferencedIDs(t *testing.T) {
 
 // Edge of the same rule: a legacy reference at the largest 64-bit integer
 // leaves no ID to issue, so the next insert fails instead of reusing it. The
-// reference itself stays untouched.
+// reference itself stays untouched. Removing the dangling reference afterwards
+// does not give the ID back: the sequence stays at the largest ID and the next
+// insert still fails.
 func TestMigration13LegacyReferenceAtTheLargestIDLeavesNoIDToIssue(t *testing.T) {
 	db := loadoutV12DB(t)
 	const largest = int64(9223372036854775807)
@@ -633,6 +635,22 @@ func TestMigration13LegacyReferenceAtTheLargestIDLeavesNoIDToIssue(t *testing.T)
 	}
 	if got := scalar[int64](t, db, `SELECT gearId FROM user_gear_registrations WHERE userGearRegistrationId = 50`); got != largest {
 		t.Errorf("the legacy registration now names %d", got)
+	}
+
+	// Delete the dangling reference after the upgrade: the reservation stays.
+	mustExec(t, db, `DELETE FROM user_gear_registrations WHERE userGearRegistrationId = 50`)
+	if n := scalar[int](t, db, `SELECT COUNT(*) FROM user_gear_registrations WHERE gearId = ?`, largest); n != 0 {
+		t.Fatalf("fixture: %d registrations still name the largest ID after the delete", n)
+	}
+	if got := scalar[int64](t, db, `SELECT seq FROM sqlite_sequence WHERE name = 'gear'`); got != largest {
+		t.Errorf("gear sequence after deleting the reference = %d, want it unchanged at %d", got, largest)
+	}
+	mustFail(t, db, "full", gearBaseInsert, "after the delete", 150, "private", 1, 0)
+	if n := scalar[int](t, db, `SELECT COUNT(*) FROM gear WHERE gearId > 4`); n != 0 {
+		t.Errorf("%d gear rows were issued after the reference was deleted", n)
+	}
+	if got := scalar[int64](t, db, `SELECT seq FROM sqlite_sequence WHERE name = 'gear'`); got != largest {
+		t.Errorf("gear sequence after the refused insert = %d, want %d", got, largest)
 	}
 }
 
