@@ -545,8 +545,12 @@ func TestReleaseWorkflow_ReleaseDecisionMustBeExplicitOnMain(t *testing.T) {
 	if strings.Join(needsList(dec), ",") != "release" {
 		t.Errorf("release-decision needs %v, want release", dec.Needs)
 	}
-	if dec.If != "github.ref == 'refs/heads/main'" {
-		t.Errorf("release-decision if = %q; it must check every run on main and nothing it could skip there", dec.If)
+	// The pinned upstream release job runs on exactly these two refs.
+	if dec.If != "github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'" {
+		t.Errorf("release-decision if = %q; it must cover every ref on which the pinned release job runs, main and master, and no other", dec.If)
+	}
+	if got := strings.Join(needsList(jobs["build"]), ","); got != "release,release-decision" {
+		t.Errorf("build needs %q, want release,release-decision: a failed decision must stop the build", got)
 	}
 	if m, ok := dec.Permissions.(map[string]any); !ok || len(m) != 0 {
 		t.Errorf("release-decision permissions = %v, want none", dec.Permissions)
@@ -590,4 +594,155 @@ func TestReleaseWorkflow_ReleaseDecisionMustBeExplicitOnMain(t *testing.T) {
 			t.Errorf("%s: accepted (exit %d): %q", c.name, res.exitCode, res.out)
 		}
 	}
+}
+
+// --- the job graph: a failed release decision stops build and deploy --------
+
+var ifAtom = regexp.MustCompile(`^\s*(\S+)\s*(==|!=)\s*'([^']*)'\s*$`)
+
+// evalIf evaluates the only `if` forms the release workflow uses:
+// `<operand> ==|!= '<literal>'` joined by || and &&, where an operand is
+// github.ref or needs.<job>.outputs.<name>. Like GitHub, string comparison is
+// case-insensitive. Anything else fails the test so a new form is noticed.
+func evalIf(t *testing.T, expr, ref string, outputs map[string]string) bool {
+	t.Helper()
+	if strings.TrimSpace(expr) == "" {
+		return true
+	}
+	for _, fn := range []string{"always()", "failure()", "cancelled()", "success()"} {
+		if strings.Contains(expr, fn) {
+			t.Fatalf("if %q uses %s; the graph model assumes the implicit success()", expr, fn)
+		}
+	}
+	for _, or := range strings.Split(expr, "||") {
+		all := true
+		for _, atom := range strings.Split(or, "&&") {
+			m := ifAtom.FindStringSubmatch(atom)
+			if m == nil {
+				t.Fatalf("unsupported condition %q in %q", atom, expr)
+			}
+			var lhs string
+			switch {
+			case m[1] == "github.ref":
+				lhs = ref
+			case strings.HasPrefix(m[1], "needs."):
+				parts := strings.Split(m[1], ".")
+				if len(parts) != 4 || parts[2] != "outputs" {
+					t.Fatalf("unsupported operand %q", m[1])
+				}
+				lhs = outputs[parts[1]+"."+parts[3]]
+			default:
+				t.Fatalf("unsupported operand %q", m[1])
+			}
+			eq := strings.EqualFold(lhs, m[3])
+			if (m[2] == "==") != eq {
+				all = false
+			}
+		}
+		if all {
+			return true
+		}
+	}
+	return false
+}
+
+// runGraph plays one workflow run: the release job (a reusable-workflow call)
+// succeeds with the given outputs, then every other job runs only if all jobs
+// it needs succeeded (the implicit success()) and its own `if` holds. The
+// decision job and the deploy job's validation step execute their real
+// scripts; the build job is assumed to succeed with a verified digest.
+func runGraph(t *testing.T, ref string, releaseOut map[string]string, buildDigest string) map[string]string {
+	t.Helper()
+	jobs := loadReleaseWorkflow(t)
+	outputs := map[string]string{}
+	for k, v := range releaseOut {
+		outputs["release."+k] = v
+	}
+	result := map[string]string{"release": "success"}
+	order := []string{"release-decision", "build", "deploy"}
+	for _, name := range order {
+		job := jobs[name]
+		runs := true
+		for _, n := range needsList(job) {
+			if result[n] != "success" {
+				runs = false
+			}
+		}
+		if runs && !evalIf(t, job.If, ref, outputs) {
+			runs = false
+		}
+		if !runs {
+			result[name] = "skipped"
+			continue
+		}
+		result[name] = "success"
+		switch name {
+		case "release-decision":
+			if res := runStepScript(t, job.Steps[0], outputs); res.exitCode != 0 {
+				result[name] = "failure"
+			}
+		case "build":
+			outputs["build.digest"] = buildDigest
+		case "deploy":
+			if res := runStepScript(t, job.Steps[0], outputs); res.exitCode != 0 {
+				result[name] = "failure"
+			}
+		}
+	}
+	return result
+}
+
+// BR-022 AC-3, AC-4, AC-9: build and deploy run only after a successful
+// release decision. `released == 'true'` in an `if` is case-insensitive, so a
+// decision of `True` would pass it; the decision job rejects it and, because
+// build needs that job, build and deploy do not run.
+func TestReleaseWorkflow_FailedReleaseDecisionStopsBuildAndDeploy(t *testing.T) {
+	good := map[string]string{"released": "true", "tag": goodTag}
+	with := func(released, tag string) map[string]string {
+		return map[string]string{"released": released, "tag": tag}
+	}
+	const ok, fail, skip = "success", "failure", "skipped"
+	cases := []struct {
+		name                    string
+		ref                     string
+		out                     map[string]string
+		decision, build, deploy string
+	}{
+		{"main, release", "refs/heads/main", good, ok, ok, ok},
+		{"master dispatch, release", "refs/heads/master", good, ok, ok, ok},
+		{"main, exact false is a successful no-release run", "refs/heads/main", with("false", "v4.9.6"), ok, skip, skip},
+		{"master, exact false", "refs/heads/master", with("false", ""), ok, skip, skip},
+		// The reviewer's case: otherwise valid tag and outputs, invalid decision.
+		{"main, True", "refs/heads/main", with("True", goodTag), fail, skip, skip},
+		{"main, TRUE", "refs/heads/main", with("TRUE", goodTag), fail, skip, skip},
+		{"master, True", "refs/heads/master", with("True", goodTag), fail, skip, skip},
+		{"main, false with another case", "refs/heads/main", with("False", goodTag), fail, skip, skip},
+		{"main, decision missing", "refs/heads/main", with("", goodTag), fail, skip, skip},
+		{"main, unrecognised decision", "refs/heads/main", with("yes", goodTag), fail, skip, skip},
+		{"main, true with a padded value", "refs/heads/main", with("true ", goodTag), fail, skip, skip},
+		{"main, true without a tag", "refs/heads/main", with("true", ""), fail, skip, skip},
+		{"main, true with a malformed tag", "refs/heads/main", with("true", "4.13.0"), fail, skip, skip},
+		// Other refs: the pinned release job is skipped (empty outputs) and so
+		// is everything after it, exactly as before.
+		{"dispatch from a feature branch", "refs/heads/feature/x", with("", ""), skip, skip, skip},
+		{"dispatch from a tag ref", "refs/tags/v1.0.0", with("", ""), skip, skip, skip},
+		{"feature branch, even with a stray true", "refs/heads/feature/x", good, skip, skip, skip},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := runGraph(t, c.ref, c.out, goodDigest)
+			if got["release-decision"] != c.decision || got["build"] != c.build || got["deploy"] != c.deploy {
+				t.Errorf("results = decision %s, build %s, deploy %s; want %s, %s, %s",
+					got["release-decision"], got["build"], got["deploy"], c.decision, c.build, c.deploy)
+			}
+		})
+	}
+
+	// The first deploy step still guards the digest when the decision is valid.
+	t.Run("valid decision, build delivered no digest", func(t *testing.T) {
+		got := runGraph(t, "refs/heads/main", good, "")
+		if got["build"] != ok || got["deploy"] != fail {
+			t.Errorf("results = build %s, deploy %s; want build success, deploy failure at the first step", got["build"], got["deploy"])
+		}
+	})
 }
