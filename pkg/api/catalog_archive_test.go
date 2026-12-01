@@ -532,7 +532,8 @@ func TestArchive_SelectorsLeaveArchivedEntriesOut(t *testing.T) {
 	gm := w.adminGear("zz-gear-of-m", refs{w.top, w.cat, maker.id})
 	gk := w.adminGear("zz-gear-of-k", refs{w.top, k.id, 1})
 	gt := w.adminGear("zz-gear-of-t", refs{top.id, top.sub, 1})
-	for _, g := range []int64{gm, gk, gt} {
+	gc := w.adminGear("zz-gear-control", refs{w.top, w.cat, 1}) // matches none of the three filters
+	for _, g := range []int64{gm, gk, gt, gc} {
 		w.env.SeedRegistration(w.b, g)
 	}
 	// Totals before: the lists offer everything.
@@ -617,16 +618,30 @@ func TestArchive_SelectorsLeaveArchivedEntriesOut(t *testing.T) {
 	}
 
 	// Filters by an archived ID are reads: gear and the closet still answer.
-	for _, tc := range []struct{ filter, gear string }{
-		{fmt.Sprintf("manufacture=%d", maker.id), "zz-gear-of-m"},
-		{fmt.Sprintf("category=%d", k.id), "zz-gear-of-k"},
-		{fmt.Sprintf("topCategory=%d", top.id), "zz-gear-of-t"},
+	// The Catalog list names its maker filter manufacturer and the registration
+	// list names it manufacture; category and topCategory are the same on both.
+	// Each filter must return exactly its match: gc and the base gear are seeded
+	// controls that a filter must exclude, so a filter that is ignored or
+	// misspelled fails.
+	all, allTotal := w.listAll(w.tokB, "/api/v1/gear/list", 100)
+	if allTotal < 4 || !contains(idsOf(all, "gear_id"), gc) {
+		t.Fatalf("fixture: the unfiltered Catalog list has %d gear, want the controls too", allTotal)
+	}
+	for _, tc := range []struct {
+		catalog, registration string // the query of each list
+		gear                  int64
+	}{
+		{fmt.Sprintf("manufacturer=%d", maker.id), fmt.Sprintf("manufacture=%d", maker.id), gm},
+		{fmt.Sprintf("category=%d", k.id), fmt.Sprintf("category=%d", k.id), gk},
+		{fmt.Sprintf("topCategory=%d", top.id), fmt.Sprintf("topCategory=%d", top.id), gt},
 	} {
-		if body := w.env.Do(http.MethodGet, "/api/v1/gear/list?limit=100&"+tc.filter, w.tokB, nil).Body.String(); !strings.Contains(body, tc.gear) {
-			t.Errorf("gear list filtered by %s lost %s: %s", tc.filter, tc.gear, body)
+		items, total := w.listAll(w.tokB, "/api/v1/gear/list?"+tc.catalog, 100)
+		if ids := idsOf(items, "gear_id"); total != 1 || len(ids) != 1 || ids[0] != tc.gear {
+			t.Errorf("Catalog list filtered by %s = %v of %d, want exactly [%d]", tc.catalog, ids, total, tc.gear)
 		}
-		if body := w.env.Do(http.MethodGet, fmt.Sprintf("/api/v1/usergear/%d/list?%s", w.b, tc.filter), w.tokB, nil).Body.String(); !strings.Contains(body, tc.gear) {
-			t.Errorf("registration list filtered by %s lost %s: %s", tc.filter, tc.gear, body)
+		items, total = w.listAll(w.tokB, fmt.Sprintf("/api/v1/usergear/%d/list?%s", w.b, tc.registration), 100)
+		if ids := idsOf(items, "usergear_gear_id"); total != 1 || len(ids) != 1 || ids[0] != tc.gear {
+			t.Errorf("registration list filtered by %s = %v of %d, want exactly [%d]", tc.registration, ids, total, tc.gear)
 		}
 	}
 }

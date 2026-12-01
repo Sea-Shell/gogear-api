@@ -35,9 +35,22 @@ import (
 //     name or its removed maker's name, except the contributor's own list
 //     naming the merged contribution (BR-034 AC-1, by design). A route is not
 //     given a fabricated ID argument.
+//   - response: the route takes no gear or maker ID but its response carries
+//     the live gear of an item or bag (a LoadoutItem or LoadoutPlace). It is
+//     called as every caller on their own loadout, with a registration the
+//     closure repointed for the contributor, and its response must name the
+//     approved target and none of the closed names.
 //   - none: the route neither takes nor returns gear or makers; its IDs name
 //     users, loadouts, items, places, registrations or taxonomy entries. The
-//     reason is given per route.
+//     reason is given per route. The classification was checked against the
+//     handlers' inputs and response models (every c.JSON of pkg/api), not only
+//     against the paths.
+//
+// Beyond the ID routes, the sweep sends the actual maker filters of the lists
+// (manufacturer on the Catalog list; manufacture on the maker and registration
+// lists) and the removed maker as the edit target of existing gear
+// (gear_manufacture_id on the admin update, manufacture_id on a contributor's
+// own editable gear), each against an unknown-ID control.
 //
 // The code lookup (GET /code/lookup) belongs to milestone E and does not exist yet.
 
@@ -92,6 +105,7 @@ var t14Classes = map[string]string{
 	"POST /api/v1/topCategory/:topCategory/archive":  "none",
 	"PUT /api/v1/topCategory/insert":                 "none",
 	"PUT /api/v1/manufacture/insert":                 "none", // creates an approved maker by name; names no existing ID
+	// response: the four loadout writes whose response is a LoadoutItem or LoadoutPlace with live gear.
 	// none: registrations, closet links and loadout writes are addressed by their own IDs; the gear is
 	// whatever the registration already names, and a registration of closed gear no longer exists.
 	"POST /api/v1/usergear/registration/:usergear/update":   "none",
@@ -101,12 +115,12 @@ var t14Classes = map[string]string{
 	"PUT /api/v1/loadout/insert":                            "none",
 	"POST /api/v1/loadout/:loadout/update":                  "none",
 	"DELETE /api/v1/loadout/:loadout/delete":                "none",
-	"POST /api/v1/loadout/:loadout/item/:item/update":       "none",
+	"POST /api/v1/loadout/:loadout/item/:item/update":       "response",
 	"POST /api/v1/loadout/:loadout/item/:item/tick":         "none",
 	"DELETE /api/v1/loadout/:loadout/item/:item/delete":     "none",
-	"PUT /api/v1/loadout/:loadout/place/insert":             "none", // takes a registration ID
-	"POST /api/v1/loadout/:loadout/place/order":             "none",
-	"POST /api/v1/loadout/:loadout/place/:place/update":     "none",
+	"PUT /api/v1/loadout/:loadout/place/insert":             "response",
+	"POST /api/v1/loadout/:loadout/place/order":             "response",
+	"POST /api/v1/loadout/:loadout/place/:place/update":     "response",
 	"POST /api/v1/loadout/:loadout/place/:place/close":      "none",
 	"DELETE /api/v1/loadout/:loadout/place/:place/delete":   "none",
 	// none: accounts, sign-in, health and documentation.
@@ -134,6 +148,8 @@ type t14 struct {
 	approvedOwn                 int64 // A's approved contribution, for the closed-contribution 409
 	lo                          map[string]int64
 	reg                         map[string]int64 // one registration of the target per caller
+	closedRegs                  []int64          // A's registrations of the two closed contributions (repointed to the target)
+	edit                        map[string]int64 // gear each caller may still edit as a contributor
 	names                       []string         // what no response may carry
 }
 
@@ -145,7 +161,7 @@ const (
 
 func newT14(t *testing.T) *t14 {
 	t.Helper()
-	w := &t14{reWorld: newREWorld(t), lo: map[string]int64{}, reg: map[string]int64{}}
+	w := &t14{reWorld: newREWorld(t), lo: map[string]int64{}, reg: map[string]int64{}, edit: map[string]int64{}}
 
 	w.merged = w.contributeBy("A", t14MergedName)
 	w.withdrawn = w.contributeBy("A", t14WithdrawnName)
@@ -180,6 +196,7 @@ func newT14(t *testing.T) *t14 {
 			t.Fatal(err)
 		}
 		w.must(w.req("A", http.MethodPut, fmt.Sprintf("/api/v1/loadout/%d/item/insert", w.lo["A"]), map[string]any{"usergear_registration_id": reg}), http.StatusCreated)
+		w.closedRegs = append(w.closedRegs, reg)
 	}
 
 	// The two closures, by the real routes.
@@ -209,7 +226,14 @@ func newT14(t *testing.T) *t14 {
 			t.Fatal(err)
 		}
 		w.reg[who] = reg
+		if who != "A" { // one item of the target in each other caller's loadout, so their reads and writes have a gear to report
+			w.must(w.req(who, http.MethodPut, fmt.Sprintf("/api/v1/loadout/%d/item/insert", w.lo[who]), map[string]any{"usergear_registration_id": reg}), http.StatusCreated)
+		}
 	}
+	// Gear each caller may still edit as a contributor: A's waiting contribution, and a private item for B and C.
+	w.edit["A"] = w.waiting
+	w.edit["B"] = w.private("B", "t14-edit-b")
+	w.edit["C"] = w.private("C", "t14-edit-c")
 	w.names = []string{t14MergedName, t14WithdrawnName, "Mx" + t14MergedName, "Mx" + t14WithdrawnName}
 	return w
 }
@@ -291,6 +315,14 @@ func TestNewRouter_T_D14_ClosedIDsAnswerLikeAnUnknownIDOnEveryIDRoute(t *testing
 		{"PUT /api/v1/gear/insert", func(who string, id int64) (any, []any) {
 			return map[string]any{"gear_top_category_id": 1, "gear_category_id": 1, "gear_manufacture_id": id, "gear_name": "t14-new"}, nil
 		}},
+		// The removed maker as the new maker of gear that exists: the admin's update of approved gear
+		// (gear_manufacture_id) and a contributor's update of their own editable gear (manufacture_id).
+		{"POST /api/v1/gear/:gear/update", func(who string, id int64) (any, []any) {
+			return map[string]any{"gear_manufacture_id": id}, gearPath(w.target)
+		}},
+		{"POST /api/v1/contribution/:gear/update", func(who string, id int64) (any, []any) {
+			return map[string]any{"manufacture_id": id}, gearPath(w.edit[who])
+		}},
 	}
 
 	// The fixed 409 of a closed contribution, from an approved one, for the contributor's own routes on the merged ID.
@@ -320,7 +352,7 @@ func TestNewRouter_T_D14_ClosedIDsAnswerLikeAnUnknownIDOnEveryIDRoute(t *testing
 				return
 			}
 		}
-		if got.Code != ref.Code || echoedID(got.Body.String()) != echoedID(ref.Body.String()) {
+		if got.Code != ref.Code || normalizeEcho(s.route, id, got.Body.String()) != normalizeEcho(s.route, unknown, ref.Body.String()) {
 			t.Errorf("%s as %s = %d %s, want the answer for an unknown ID: %d %s", what, who, got.Code, got.Body.String(), ref.Code, ref.Body.String())
 		}
 	}
@@ -438,13 +470,17 @@ func TestNewRouter_T_D14_NoDataRouteCarriesAClosedContribution(t *testing.T) {
 	}
 }
 
-// echoedID masks the one field that repeats the ID the caller sent (the maker
-// read answers {"error":"No results","gearId":"<the requested ID>"}): it is
-// the caller's own input, so it differs between any two requests.
-var echoedIDField = regexp.MustCompile(`"gearId":\s*"[0-9]+"`)
-
-func echoedID(body string) string {
-	return echoedIDField.ReplaceAllString(body, `"gearId":"<requested>"`)
+// normalizeEcho masks the one echo this suite knows of: the maker read's 404
+// body (pkg/api/manufacture.go) repeats the path parameter under the key
+// "gearId", so {"error":"No results","gearId":"<requested ID>"} differs between
+// any two requested IDs by the caller's own input. Only that route's body and
+// only the exact requested ID are masked; no other field or route is touched.
+func normalizeEcho(route string, requested int64, body string) string {
+	if route != "GET /api/v1/manufacture/:manufacture/get" {
+		return body
+	}
+	re := regexp.MustCompile(`("gearId":\s*)"` + regexp.QuoteMeta(fmt.Sprint(requested)) + `"`)
+	return re.ReplaceAllString(body, `${1}"<requested>"`)
 }
 
 func containsString(list []string, s string) bool {
@@ -538,5 +574,214 @@ func TestNewRouter_PublicItemNameAfterAMergeOrReplaceIsTheApprovedName(t *testin
 				t.Errorf("after the close, the owner reads %v, want the snapshot %q and the approved gear's name", owner, name)
 			}
 		})
+	}
+}
+
+// The removed maker as the new maker of gear that exists, on the two edit
+// routes (OC-002 G-2, G-3): the admin's update of approved gear
+// (gear_manufacture_id) and a contributor's update of their own editable gear
+// (manufacture_id; A's waiting contribution, a private item for B and C). Each
+// answers exactly as it answers a maker that never existed (the status and
+// body of the unknown control, stated here so that two equal accidents cannot
+// pass), writes nothing, and a live maker is accepted by the same request, so
+// the refusal is the maker's and not the route's.
+func TestNewRouter_T_D14_RemovedMakerAsTheEditTargetOfExistingGear(t *testing.T) {
+	w := newT14(t)
+	const unknown = 987654
+	live := w.newMaker("t14-live-edit-maker")
+	before := w.dump()
+
+	for _, removed := range []int64{w.mergedMaker, w.withdrawnMaker} {
+		// Admin update of approved gear: 400 for a maker that does not exist, 403 for everyone else.
+		want := w.send("C", "POST /api/v1/gear/:gear/update", map[string]any{"gear_manufacture_id": unknown}, ":gear", w.target)
+		if want.Code != http.StatusBadRequest {
+			t.Fatalf("control: the admin update naming an unknown maker = %d %s, want 400", want.Code, want.Body.String())
+		}
+		got := w.send("C", "POST /api/v1/gear/:gear/update", map[string]any{"gear_manufacture_id": removed}, ":gear", w.target)
+		if got.Code != want.Code || got.Body.String() != want.Body.String() {
+			t.Errorf("admin update naming the removed maker %d = %d %s, want the unknown maker's %d %s", removed, got.Code, got.Body.String(), want.Code, want.Body.String())
+		}
+		for _, who := range []string{"A", "B"} {
+			got := w.send(who, "POST /api/v1/gear/:gear/update", map[string]any{"gear_manufacture_id": removed}, ":gear", w.target)
+			ctl := w.send(who, "POST /api/v1/gear/:gear/update", map[string]any{"gear_manufacture_id": unknown}, ":gear", w.target)
+			if got.Code != http.StatusForbidden || got.Code != ctl.Code || got.Body.String() != ctl.Body.String() {
+				t.Errorf("%s's admin update naming the removed maker = %d %s, want the same 403 as for an unknown maker (%d %s)", who, got.Code, got.Body.String(), ctl.Code, ctl.Body.String())
+			}
+		}
+		// Contributor update of the caller's own editable gear: the maker is not found.
+		for _, who := range []string{"A", "B", "C"} {
+			ctl := w.send(who, "POST /api/v1/contribution/:gear/update", map[string]any{"manufacture_id": unknown}, ":gear", w.edit[who])
+			if ctl.Code != http.StatusNotFound {
+				t.Fatalf("control: %s's update naming an unknown maker = %d %s, want 404", who, ctl.Code, ctl.Body.String())
+			}
+			got := w.send(who, "POST /api/v1/contribution/:gear/update", map[string]any{"manufacture_id": removed}, ":gear", w.edit[who])
+			if got.Code != ctl.Code || got.Body.String() != ctl.Body.String() {
+				t.Errorf("%s's update naming the removed maker %d = %d %s, want the unknown maker's %d %s", who, removed, got.Code, got.Body.String(), ctl.Code, ctl.Body.String())
+			}
+		}
+	}
+	w.expectUnchanged("the refused edits", before)
+
+	// The same requests with a live maker are accepted, and the maker is stored.
+	w.must(w.send("C", "POST /api/v1/gear/:gear/update", map[string]any{"gear_manufacture_id": live}, ":gear", w.target), http.StatusOK)
+	for _, who := range []string{"A", "B", "C"} {
+		w.must(w.send(who, "POST /api/v1/contribution/:gear/update", map[string]any{"manufacture_id": live}, ":gear", w.edit[who]), http.StatusOK)
+	}
+	for name, g := range map[string]int64{"target": w.target, "A": w.edit["A"], "B": w.edit["B"], "C": w.edit["C"]} {
+		var maker int64
+		if err := w.db.QueryRow(`SELECT gearManufactureId FROM gear WHERE gearId = ?`, g).Scan(&maker); err != nil || maker != live {
+			t.Errorf("the live maker was not stored on %s's gear: %d (%v)", name, maker, err)
+		}
+	}
+}
+
+// The actual maker filters of the lists: manufacturer on the Catalog list,
+// manufacture on the maker list and on the registration list. A removed maker
+// filters to nothing, with the count of an unknown maker, and the same filter
+// on a live maker returns exactly its match and excludes the seeded controls,
+// so a filter that is ignored cannot pass.
+func TestNewRouter_T_D14_MakerFiltersOfTheListsAnswerLikeAnUnknownMaker(t *testing.T) {
+	w := newT14(t)
+	const unknown = 987654
+	live := w.newMaker("t14-live-filter-maker")
+	liveGear := w.adminGear("t14-live-filter-gear", mxRefs{1, 1, live})
+	for _, who := range []string{"A", "B", "C"} {
+		w.must(w.req(who, http.MethodPut, "/api/v1/usergear/insert", map[string]any{"usergear_gear_id": liveGear}), http.StatusOK)
+	}
+
+	filters := []struct {
+		route, param, idKey string
+		want                int64 // the one item a filter on the live maker returns
+	}{
+		{"GET /api/v1/gear/list", "manufacturer", "gear_id", liveGear},
+		{"GET /api/v1/manufacture/list", "manufacture", "manufacture_id", live},
+		{"GET /api/v1/usergear/:user/list", "manufacture", "usergear_gear_id", liveGear},
+	}
+	read := func(who string, f struct {
+		route, param, idKey string
+		want                int64
+	}, filter string) (*mxListPayload, string) {
+		t.Helper()
+		method, path := t14Route(f.route, ":user", w.id[who])
+		path += "?limit=100"
+		if filter != "" {
+			path += "&" + f.param + "=" + filter
+		}
+		rec := w.req(who, method, path, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s as %s with %q = %d %s", f.route, who, filter, rec.Code, rec.Body.String())
+		}
+		var p mxListPayload
+		if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+			t.Fatal(err)
+		}
+		return &p, rec.Body.String()
+	}
+
+	for _, who := range []string{"A", "B", "C"} {
+		for _, f := range filters {
+			// The seeded controls exist: the unfiltered list has more than the match.
+			all, _ := read(who, f, "")
+			if all.Total < 2 || len(all.Items) < 2 {
+				t.Fatalf("%s as %s: the unfiltered list has %d items of %d, want the seeded controls too", f.route, who, len(all.Items), all.Total)
+			}
+			// The live maker: exactly its match, the count of that match.
+			pos, _ := read(who, f, fmt.Sprint(live))
+			if ids := idsOf(pos.Items, f.idKey); pos.Total != 1 || len(ids) != 1 || ids[0] != f.want {
+				t.Errorf("%s as %s filtered to the live maker = %v of %d, want exactly [%d]", f.route, who, idsOf(pos.Items, f.idKey), pos.Total, f.want)
+			}
+			// The unknown control, then each removed maker: nothing, with the unknown's exact answer.
+			ctl, ctlBody := read(who, f, fmt.Sprint(unknown))
+			if ctl.Total != 0 || len(ctl.Items) != 0 {
+				t.Errorf("%s as %s filtered to an unknown maker = %d items of %d, want none", f.route, who, len(ctl.Items), ctl.Total)
+			}
+			for _, removed := range []int64{w.mergedMaker, w.withdrawnMaker} {
+				got, body := read(who, f, fmt.Sprint(removed))
+				if got.Total != 0 || len(got.Items) != 0 || body != ctlBody {
+					t.Errorf("%s as %s filtered to the removed maker %d = %d items of %d %s, want the unknown maker's answer %s", f.route, who, removed, len(got.Items), got.Total, body, ctlBody)
+				}
+			}
+		}
+	}
+}
+
+// The four loadout writes that return a LoadoutItem or a LoadoutPlace carry
+// the live gear. The contributor's registrations were repointed to the
+// approved target by the closures; after them, every caller's item update,
+// bag insert, bag update and bag order names the target and none of the closed
+// names. The category is made container-capable by a fixture so that the bag
+// routes can be called.
+func TestNewRouter_T_D14_LoadoutWriteResponsesCarryTheApprovedGearNotAClosedOne(t *testing.T) {
+	w := newT14(t)
+	w.exec(`UPDATE gear_category SET categoryIsContainer = 1 WHERE categoryId = 1`)
+	exercised := map[string]bool{}
+
+	check := func(who, route string, rec *httptest.ResponseRecorder, want int, named int, subs ...any) {
+		t.Helper()
+		exercised[route] = true
+		body := rec.Body.String()
+		if rec.Code != want {
+			t.Fatalf("%s as %s = %d %s, want %d", route, who, rec.Code, body, want)
+		}
+		for _, name := range w.names {
+			if strings.Contains(body, name) {
+				t.Errorf("%s as %s carries the closed contribution's %q: %s", route, who, name, body)
+			}
+		}
+		if n := strings.Count(body, `"gear_name":"re-approved"`); n != named {
+			t.Errorf("%s as %s names the approved target %d times, want %d: %s", route, who, n, named, body)
+		}
+	}
+
+	for _, who := range []string{"A", "B", "C"} {
+		regs := w.closedRegs
+		if who != "A" {
+			regs = []int64{w.reg[who]}
+		}
+		lo := w.lo[who]
+		var items []struct {
+			ID int64 `json:"loadout_item_id"`
+		}
+		list := w.must(w.req(who, http.MethodGet, fmt.Sprintf("/api/v1/loadout/%d/item/list", lo), nil), http.StatusOK)
+		if err := json.Unmarshal(list.Body.Bytes(), &items); err != nil || len(items) == 0 {
+			t.Fatalf("%s's items = %s (%v)", who, list.Body.String(), err)
+		}
+		for _, it := range items {
+			rec := w.send(who, "POST /api/v1/loadout/:loadout/item/:item/update", map[string]any{"quantity": 2, "notes": "t14"}, ":loadout", lo, ":item", it.ID)
+			check(who, "POST /api/v1/loadout/:loadout/item/:item/update", rec, http.StatusOK, 1)
+		}
+
+		var bags []int64
+		for _, reg := range regs {
+			rec := w.send(who, "PUT /api/v1/loadout/:loadout/place/insert", map[string]any{"place_kind": "bag", "usergear_registration_id": reg}, ":loadout", lo)
+			check(who, "PUT /api/v1/loadout/:loadout/place/insert", rec, http.StatusCreated, 1)
+			var p struct {
+				ID int64 `json:"place_id"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil || p.ID == 0 {
+				t.Fatalf("bag insert reply = %s (%v)", rec.Body.String(), err)
+			}
+			bags = append(bags, p.ID)
+		}
+		for i, bag := range bags {
+			parent := any(nil)
+			if i > 0 {
+				parent = bags[0]
+			}
+			rec := w.send(who, "POST /api/v1/loadout/:loadout/place/:place/update", map[string]any{"parent_place_id": parent}, ":loadout", lo, ":place", bag)
+			check(who, "POST /api/v1/loadout/:loadout/place/:place/update", rec, http.StatusOK, 1)
+		}
+		order := make([]int64, len(bags))
+		for i, b := range bags {
+			order[len(bags)-1-i] = b
+		}
+		rec := w.send(who, "POST /api/v1/loadout/:loadout/place/order", map[string]any{"place_ids": order}, ":loadout", lo)
+		check(who, "POST /api/v1/loadout/:loadout/place/order", rec, http.StatusOK, len(bags))
+	}
+
+	for route, class := range t14Classes {
+		if class == "response" && !exercised[route] {
+			t.Errorf("route %s is classified response and was not exercised", route)
+		}
 	}
 }

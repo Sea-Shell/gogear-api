@@ -594,7 +594,8 @@ func TestNewRouterD8_T_D36_SelectorsLeaveArchivedEntriesOut(t *testing.T) {
 	gm := w.adminGear("mx-gear-of-m", mxRefs{1, 1, maker.id})
 	gk := w.adminGear("mx-gear-of-k", mxRefs{1, k.id, 1})
 	gt := w.adminGear("mx-gear-of-t", mxRefs{top.id, top.sub, 1})
-	for _, g := range []int64{gm, gk, gt} {
+	gc := w.adminGear("mx-gear-control", mxRefs{1, 1, 1}) // matches none of the three filters
+	for _, g := range []int64{gm, gk, gt, gc} {
 		w.must(w.req("B", http.MethodPut, "/api/v1/usergear/insert", map[string]any{"usergear_gear_id": g}), http.StatusOK)
 	}
 	_, makersBefore := w.listAll("B", "/api/v1/manufacture/list", 100)
@@ -680,16 +681,30 @@ func TestNewRouterD8_T_D36_SelectorsLeaveArchivedEntriesOut(t *testing.T) {
 	}
 
 	// Filters by an archived ID are reads: the gear list and the closet still answer.
-	for _, tc := range []struct{ filter, gear string }{
-		{fmt.Sprintf("manufacture=%d", maker.id), "mx-gear-of-m"},
-		{fmt.Sprintf("category=%d", k.id), "mx-gear-of-k"},
-		{fmt.Sprintf("topCategory=%d", top.id), "mx-gear-of-t"},
+	// The Catalog list names its maker filter manufacturer and the registration
+	// list names it manufacture; category and topCategory are the same on both.
+	// Each filter must return exactly its match: gc and the base gear (maker,
+	// sub-category and top category of the base catalog) are seeded controls that
+	// a filter must exclude, so a filter that is ignored or misspelled fails.
+	all, allTotal := w.listAll("B", "/api/v1/gear/list", 100)
+	if allTotal < 4 || !hasID(idsOf(all, "gear_id"), gc) {
+		t.Fatalf("fixture: the unfiltered Catalog list has %d gear, want the controls too", allTotal)
+	}
+	for _, tc := range []struct {
+		catalog, registration string // the query of each list
+		gear                  int64
+	}{
+		{fmt.Sprintf("manufacturer=%d", maker.id), fmt.Sprintf("manufacture=%d", maker.id), gm},
+		{fmt.Sprintf("category=%d", k.id), fmt.Sprintf("category=%d", k.id), gk},
+		{fmt.Sprintf("topCategory=%d", top.id), fmt.Sprintf("topCategory=%d", top.id), gt},
 	} {
-		if body := w.req("B", http.MethodGet, "/api/v1/gear/list?limit=100&"+tc.filter, nil).Body.String(); !strings.Contains(body, tc.gear) {
-			t.Errorf("gear list filtered by %s lost %s: %s", tc.filter, tc.gear, body)
+		items, total := w.listAll("B", "/api/v1/gear/list?"+tc.catalog, 100)
+		if ids := idsOf(items, "gear_id"); total != 1 || len(ids) != 1 || ids[0] != tc.gear {
+			t.Errorf("Catalog list filtered by %s = %v of %d, want exactly [%d]", tc.catalog, ids, total, tc.gear)
 		}
-		if body := w.req("B", http.MethodGet, fmt.Sprintf("/api/v1/usergear/%d/list?%s", w.id["B"], tc.filter), nil).Body.String(); !strings.Contains(body, tc.gear) {
-			t.Errorf("registration list filtered by %s lost %s: %s", tc.filter, tc.gear, body)
+		items, total = w.listAll("B", fmt.Sprintf("/api/v1/usergear/%d/list?%s", w.id["B"], tc.registration), 100)
+		if ids := idsOf(items, "usergear_gear_id"); total != 1 || len(ids) != 1 || ids[0] != tc.gear {
+			t.Errorf("registration list filtered by %s = %v of %d, want exactly [%d]", tc.registration, ids, total, tc.gear)
 		}
 	}
 }
