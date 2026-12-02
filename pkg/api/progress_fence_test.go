@@ -413,15 +413,92 @@ func TestProgressFence_RemovedTargetAndPlaceZero(t *testing.T) {
 	}
 }
 
-// F8: the fence row and the target change commit together or not at all.
-func TestProgressFence_FailureRollsBackBoth(t *testing.T) {
+// F8 (ARS-002 section 2): an unexpected failure of a fenced request, of the
+// target write or of the fence upsert, is 500 with a generic body and rolls
+// both writes back. The routes' own mapping of a trigger refusal to 409 is for
+// the unfenced path only; 409 is reserved for the ordering refusal. Faults are
+// made with test triggers on the real tables (the handlers have no fault seam).
+func TestProgressFence_UnexpectedFailureIs500AndRollsBackBoth(t *testing.T) {
 	eachFenceKind(t, func(t *testing.T, c *fenceCase) {
 		e := c.f.env
-		code, body := c.fenced(fenceClientA, 1, true)
-		c.want(http.StatusOK, c.applied(true, 1), code, body)
+		generic500 := func(w *httptest.ResponseRecorder, what string) {
+			t.Helper()
+			var m map[string]any
+			_ = json.Unmarshal(w.Body.Bytes(), &m)
+			if w.Code != http.StatusInternalServerError || len(m) != 1 || m["error"] != "internal error" {
+				t.Fatalf("%s: %d %s, want 500 {\"error\":\"internal error\"}", what, w.Code, w.Body.String())
+			}
+		}
+		code, body := c.fenced(fenceClientA, 5, true)
+		c.want(http.StatusOK, c.applied(true, 5), code, body)
+		before := e.snapshot()
 
-		// The fence upsert fails after the target was written: a stricter
-		// copy of the fence table refuses sequence 1000 (a CHECK, not a trigger).
+		// 1. The target write fails (a trigger refuses every update of the target).
+		e.mustExec(fmt.Sprintf(`CREATE TRIGGER zz_fence_target BEFORE UPDATE ON %s BEGIN SELECT RAISE(ABORT, 'forced target failure'); END`, c.kind.targetTable))
+		generic500(c.send(c.f.aTok, c.body(false, fenceClientA, 6)), "fenced target write failure, row exists")
+		generic500(c.send(c.f.aTok, c.body(false, fenceClientB, 1)), "fenced target write failure, first request of a client")
+		if e.snapshot() != before || !c.stored() {
+			t.Fatal("a failed target write changed the target")
+		}
+		c.mustRow(fenceClientA, 5, 1)
+		c.noRow(fenceClientB)
+
+		// The unfenced path keeps the route's mapping of the same failure: 409 models.Error.
+		w := c.send(c.f.aTok, c.body(false, "", 0))
+		var m map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &m)
+		if w.Code != http.StatusConflict || m["error"] == "superseded" || m["error"] == nil {
+			t.Fatalf("unfenced target write failure: %d %s, want the existing 409 trigger refusal", w.Code, w.Body.String())
+		}
+		if e.snapshot() != before {
+			t.Fatal("the unfenced failed write changed data")
+		}
+
+		// Ordering, validation and ownership stay deterministic while the database is faulty.
+		w = c.send(c.f.aTok, c.body(false, fenceClientA, 4))
+		c.want(http.StatusConflict, c.superseded(4, 5), w.Code, w.Body.String())
+		code, body = c.fenced(fenceClientA, 5, true) // exact repeat: no write is attempted
+		c.want(http.StatusOK, c.applied(true, 5), code, body)
+		if w := c.send(c.f.aTok, fmt.Sprintf(`{"%s":true,"client_seq":3}`, c.kind.field)); w.Code != http.StatusBadRequest {
+			t.Errorf("invalid fence: status %d, want 400", w.Code)
+		}
+		if w := c.send(c.f.bTok, c.body(false, fenceClientA, 9)); w.Code != http.StatusNotFound {
+			t.Errorf("foreign user: status %d, want 404", w.Code)
+		}
+		if w := c.f.env.Do(http.MethodPost, replaceLoadout(c.path, c.f.lo, 987654), c.f.aTok, c.body(false, fenceClientA, 9)); w.Code != http.StatusNotFound {
+			t.Errorf("unknown loadout: status %d, want 404", w.Code)
+		}
+		e.mustExec(`DROP TRIGGER zz_fence_target`)
+
+		// 1b. The target write affects no row (a trigger skips it): the existing
+		// deterministic 404 of that statement is kept, not turned into 500, and no row is written.
+		e.mustExec(fmt.Sprintf(`CREATE TRIGGER zz_fence_skip BEFORE UPDATE ON %s BEGIN SELECT RAISE(IGNORE); END`, c.kind.targetTable))
+		if w := c.send(c.f.aTok, c.body(false, fenceClientA, 7)); w.Code != http.StatusNotFound {
+			t.Errorf("skipped target write: status %d %s, want 404", w.Code, w.Body.String())
+		}
+		e.mustExec(`DROP TRIGGER zz_fence_skip`)
+		if e.snapshot() != before || !c.stored() {
+			t.Fatal("a skipped target write changed data")
+		}
+		c.mustRow(fenceClientA, 5, 1)
+
+		// 2. The fence upsert fails after the target write succeeded, for the
+		// insert of a first row and for the update of an existing one.
+		for _, tc := range []struct{ name, event, client string }{
+			{"insert of a first row", "INSERT", fenceClientB},
+			{"update of an existing row", "UPDATE", fenceClientA},
+		} {
+			e.mustExec(fmt.Sprintf(`CREATE TRIGGER zz_fence_row BEFORE %s ON %s BEGIN SELECT RAISE(ABORT, 'forced fence failure'); END`, tc.event, c.kind.table))
+			generic500(c.send(c.f.aTok, c.body(false, tc.client, 10)), "fence upsert failure, "+tc.name)
+			e.mustExec(`DROP TRIGGER zz_fence_row`)
+			if e.snapshot() != before || !c.stored() {
+				t.Fatalf("%s: the target change survived a failed fence write", tc.name)
+			}
+			c.mustRow(fenceClientA, 5, 1)
+			c.noRow(fenceClientB)
+		}
+
+		// A CHECK failure of the fence row is 500 too (a stricter copy of the table).
 		e.mustExec(`DROP TABLE ` + c.kind.table)
 		e.mustExec(fmt.Sprintf(`CREATE TABLE %s (
 			%s INTEGER NOT NULL REFERENCES %s(%s) ON DELETE CASCADE,
@@ -430,35 +507,12 @@ func TestProgressFence_FailureRollsBackBoth(t *testing.T) {
 			lastValue INTEGER NOT NULL,
 			PRIMARY KEY (%s, clientId)) WITHOUT ROWID`,
 			c.kind.table, c.kind.targetColumn, c.kind.targetTable, c.kind.targetColumn, c.kind.targetColumn))
-		e.mustExec(fmt.Sprintf(`INSERT INTO %s VALUES (?, ?, 1, 1)`, c.kind.table), c.id, fenceClientA)
-		code, body = c.fenced(fenceClientA, 1000, false)
-		if code != http.StatusInternalServerError {
-			t.Fatalf("upsert failure: %d %s, want 500", code, body)
-		}
-		if !c.stored() {
+		e.mustExec(fmt.Sprintf(`INSERT INTO %s VALUES (?, ?, 5, 1)`, c.kind.table), c.id, fenceClientA)
+		generic500(c.send(c.f.aTok, c.body(false, fenceClientA, 1000)), "fence CHECK failure")
+		if e.snapshot() != before || !c.stored() {
 			t.Fatal("the target change survived a failed fence write")
 		}
-		c.mustRow(fenceClientA, 1, 1)
-
-		// The target write fails: a trigger of the test refuses every update of
-		// the target. The existing trigger mapping answers 409 (not the
-		// superseded body); the fence row of sequence 2 is not written.
-		e.mustExec(fmt.Sprintf(`CREATE TRIGGER zz_fence_fail BEFORE UPDATE ON %s BEGIN SELECT RAISE(ABORT, 'forced failure'); END`, c.kind.targetTable))
-		w := c.send(c.f.aTok, c.body(false, fenceClientA, 2))
-		var m map[string]any
-		_ = json.Unmarshal(w.Body.Bytes(), &m)
-		if w.Code != http.StatusConflict || m["error"] == "superseded" {
-			t.Fatalf("target write failure: %d %s, want the trigger refusal", w.Code, w.Body.String())
-		}
-		if !c.stored() {
-			t.Fatal("the target changed although its write failed")
-		}
-		c.mustRow(fenceClientA, 1, 1)
-		w = c.send(c.f.aTok, c.body(true, fenceClientB, 1))
-		if w.Code == http.StatusOK {
-			t.Fatal("a failed target write was answered 200")
-		}
-		c.noRow(fenceClientB)
+		c.mustRow(fenceClientA, 5, 1)
 	})
 }
 

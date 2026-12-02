@@ -701,7 +701,7 @@ func CloseLoadoutPlace(c *gin.Context) {
 		})
 	})
 	if err != nil {
-		if fence != nil && respondIfSuperseded(c, err, models.LoadoutProgressSuperseded{PlaceID: &placeID, ClientSeq: fence.seq}) {
+		if fence != nil && respondFenced(c, log, err, models.LoadoutProgressSuperseded{PlaceID: &placeID, ClientSeq: fence.seq}) {
 			return
 		}
 		respondPlaceError(c, log, err)

@@ -505,7 +505,7 @@ func TickLoadoutItem(c *gin.Context) {
 		})
 	})
 	if err != nil {
-		if fence != nil && respondIfSuperseded(c, err, models.LoadoutProgressSuperseded{LoadoutItemID: &itemID, ClientSeq: fence.seq}) {
+		if fence != nil && respondFenced(c, log, err, models.LoadoutProgressSuperseded{LoadoutItemID: &itemID, ClientSeq: fence.seq}) {
 			return
 		}
 		respondItemError(c, log, err)

@@ -26,7 +26,8 @@ import (
 //     and refuse with 409 (supersededError).
 //
 // A request without the pair never reads or writes a fence row, so every other
-// client, device and request keeps last-decided-wins (BR-025 AC-7).
+// client, device and request keeps last-decided-wins (BR-025 AC-7). An
+// unexpected failure of a fenced request is 500 (see fenceFailure).
 
 // progressFenceVersion is the value of "progress_fence" in the /full read: this
 // build enforces the fence described above on both routes.
@@ -86,10 +87,31 @@ func (f *progressFence) echo() *int64 {
 
 // supersededError is the refusal of a fenced request by the fence. It travels
 // out of the transaction like any refusal (so the transaction rolls back) and
-// is answered with the 409 body of models.LoadoutProgressSuperseded.
+// is answered with the 409 body of models.LoadoutProgressSuperseded. It is the
+// only way a fenced request is answered 409: ordering, nothing else.
 type supersededError struct{ appliedSeq int64 }
 
 func (e *supersededError) Error() string { return "superseded by a newer request of the same client" }
+
+// fenceFailure wraps an unexpected failure of a fenced request (the fence read,
+// the target write, the fence upsert). The routes' own mapping of database
+// errors (a trigger refusal or a unique violation is 409) is for the unfenced
+// path; for a fenced request every such failure is 500 with both writes rolled
+// back, so that 409 keeps one meaning for the client (ARS-002 section 2).
+type fenceFailure struct{ err error }
+
+func (e *fenceFailure) Error() string { return "fenced progress write failed: " + e.err.Error() }
+func (e *fenceFailure) Unwrap() error { return e.err }
+
+// unexpected wraps err as a fenceFailure unless it is nil or a deterministic
+// refusal decided inside the transaction (*opError: 404, 400).
+func unexpected(err error) error {
+	var oe *opError
+	if err == nil || errors.As(err, &oe) {
+		return err
+	}
+	return &fenceFailure{err}
+}
 
 // fenceTable names one fence table and the column that references its target.
 // Both are constants of this package, never request input.
@@ -119,32 +141,39 @@ func (t fenceTable) apply(ctx context.Context, tx *sql.Tx, targetID int64, f *pr
 	case errors.Is(err, sql.ErrNoRows):
 		// First fenced request of this client for this target.
 	case err != nil:
-		return err
+		return unexpected(err)
 	case f.seq < lastSeq || (f.seq == lastSeq && value != lastValue):
 		return &supersededError{appliedSeq: lastSeq}
 	case f.seq == lastSeq:
 		return nil // exact repeat: already applied, write nothing
 	}
 	if err := write(); err != nil {
-		return err
+		return unexpected(err)
 	}
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO `+t.table+` (`+t.targetColumn+`, clientId, lastSeq, lastValue) VALUES (?, ?, ?, ?)
 		 ON CONFLICT(`+t.targetColumn+`, clientId) DO UPDATE SET lastSeq = excluded.lastSeq, lastValue = excluded.lastValue`,
 		targetID, f.clientID, f.seq, value)
-	return err
+	return unexpected(err)
 }
 
-// respondIfSuperseded answers a *supersededError with a compact 409 body
-// (ARS-001 section 4) whose AppliedClientSeq it fills in, and reports whether
-// it did.
-func respondIfSuperseded(c *gin.Context, err error, body models.LoadoutProgressSuperseded) bool {
+// respondFenced answers the two outcomes only a fenced request has: *supersededError
+// with a compact 409 body (ARS-001 section 4) whose AppliedClientSeq it fills
+// in, and *fenceFailure with a logged 500 and the generic body. It reports
+// whether it answered; anything else is left to the route's own mapping.
+func respondFenced(c *gin.Context, log interface{ Errorf(string, ...any) }, err error, body models.LoadoutProgressSuperseded) bool {
 	var sup *supersededError
-	if !errors.As(err, &sup) {
+	var ff *fenceFailure
+	switch {
+	case errors.As(err, &sup):
+		body.Error = "superseded"
+		body.AppliedClientSeq = sup.appliedSeq
+		c.JSON(http.StatusConflict, body)
+	case errors.As(err, &ff):
+		log.Errorf("fenced progress write failed: %v", ff.err)
+		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: "internal error"})
+	default:
 		return false
 	}
-	body.Error = "superseded"
-	body.AppliedClientSeq = sup.appliedSeq
-	c.JSON(http.StatusConflict, body)
 	return true
 }
