@@ -208,7 +208,7 @@ jobs:
           version: 'v1.33.4'
       # Do the deploy on K8s cluster set in the above context
       - name: Deply manifests to k8s
-        uses: azure/k8s-deploy@c7ebd0d5f39477a23f1b5dea0f52e6db04adf28e # v6
+        uses: azure/k8s-deploy@bf1ec05e1d736ac4ac70bae889d3ec48c79e2213 # v7
         timeout-minutes: 15
         with:
           action: deploy
