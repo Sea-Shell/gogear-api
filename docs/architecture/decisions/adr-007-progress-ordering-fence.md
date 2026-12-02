@@ -66,7 +66,7 @@ A request without the fields behaves and answers exactly as before. Another brow
 |---|---|---|
 | G1 | After (T, C, s) is applied, a later-arriving (T, C, s' < s) changes nothing, and (T, C, s) again changes nothing | Compare and upsert in the same `BEGIN IMMEDIATE` transaction as the `UPDATE`; SQLite's write lock serializes all writers |
 | G2 | Fence row and target value commit together or neither does; the answer is written after commit | `inTx` rolls back on any error |
-| G3 | A 409, 400 or 404 request writes nothing, including no fence row | Order: 404, 400, fence, write |
+| G3 | A 409, 400, 404 or 500 fenced request writes nothing, including no fence row | Order: 404, 400, fence, write; an unexpected failure rolls the transaction back and is answered 500 |
 | G4 | An unfenced request reads and writes no fence row and keeps today's bytes | Separate code path; `client_seq` is omitted from the response when absent |
 | G5 | A fenced request is never refused because of another `client_id` or an unfenced request | The key includes `client_id`; unfenced writes never touch rows |
 | G6 | Rows disappear with their target, loadout or user; a copy has none | `ON DELETE CASCADE` with foreign keys on; the copy inserts none |
@@ -79,13 +79,17 @@ These were decided while implementing, are listed so the contract owner can conf
 
 1. `client_seq` must be a plain integer token. `3.0` and `1e2` are `400` (the specification says "a fraction … is invalid" and "JSON integer"; a browser number serializes `3`).
 2. Body keys are matched by Go's `encoding/json`, as for every other body of the API.
-3. The specification's atomicity proof says "force the `UPDATE` or the upsert to fail: `500`". A failing upsert (a CHECK) answers `500`. A failing target `UPDATE` caused by a database trigger answers the existing trigger refusal (`409` with a `models.Error` body, not the `superseded` body), because the routes already map a trigger refusal to `409`. A client that reads only the `superseded` body as definitive treats it as unconfirmed, which is safe. Both cases leave neither table changed.
-4. The `409` body is compact JSON.
+3. The `409` body is compact JSON.
+
+There is no deviation on failures: an unexpected failure of a fenced request (the fence read, the target `UPDATE` or the fence upsert, including a trigger or constraint refusal) is `500` with the generic body and both writes rolled back, as ARS-002 section 2 and F8 say. The routes' existing mapping of a trigger or unique refusal to `409` is kept for unfenced requests only, so `409` on a fenced request always means `superseded`. (The first implementation, commit `8b0188c`, let a trigger refusal of the target write reach that mapping and answered a generic `409`; this was an unapproved exception and is corrected.)
 
 ## Rollout and rollback
 
 - Merge and deploy like any migration (BR-022): the pod starts, the pre-migration backup is taken (ADR-006), then 000014 runs. Old frontends are unaffected (G4); the deployed frontend's replay suite passes unchanged (F13). A durable frontend in front of a build without the fence sees no `progress_fence` and keeps its hold rule; this build in front of an old frontend changes nothing for it.
-- Rollback: the down migration drops both tables (nothing else changes), or restore the pre-migration backup (ADR-006). `/full` then lacks the flag.
+- **Rollback has two operator-run ways back, with different effects, and nothing runs one by itself.** Deploying an older image does not run a down migration, and nothing in the application runs `000014`'s down automatically.
+  - *Run the down migration* (golang-migrate `down` by an operator): drops `loadout_item_tick_fences` and `loadout_place_close_fences` and nothing else. Every tick, closed state and other row written since the upgrade is preserved (tested: `TestMigration14DownDropsOnlyTheFenceTablesAndUpRunsAgain` changes a tick after the upgrade and finds it unchanged after the down). Ticks and closes are last-decided-wins again, and `/full` lacks `progress_fence`, so a frontend falls back to its hold rule.
+  - *Restore the pre-migration backup* (ADR-006; the schema-13 backup taken before `000014` ran): the database returns to its state at backup time, so **every write made after the backup is lost**, including ticks and closes, and any other change by any user. Use it only when the down migration cannot be used.
+  - What an older image does when it starts on a database already at version 14 is not changed or tested by this decision; follow ADR-006 and the README restore instructions to choose the older release that matches the schema you restore or migrate to.
 - A later migration that rebuilds `loadout_items` or `loadout_places` must preserve the fence rows (ARS-001 section 2.4a).
 
 ## Consequences
