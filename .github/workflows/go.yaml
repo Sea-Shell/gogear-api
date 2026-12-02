@@ -36,7 +36,7 @@ jobs:
       # Tests the Go version declared in go.mod, the same one the Docker build
       # and the lint workflow use.
       - name: Setup golang
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
 
