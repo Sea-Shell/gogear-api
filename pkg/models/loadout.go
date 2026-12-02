@@ -48,6 +48,9 @@ type LoadoutFull struct {
 	Loadout Loadout        `json:"loadout"`
 	Places  []LoadoutPlace `json:"places"`
 	Items   []LoadoutItem  `json:"items"`
+	// ProgressFence is 1 when this build enforces the ordering fence on the tick
+	// and close routes (ADR-007). A client uses the fence only for exactly 1.
+	ProgressFence int `json:"progress_fence" example:"1"`
 }
 
 // LoadoutNoID is used for creating new loadouts. A new loadout is always in
@@ -194,15 +197,20 @@ type LoadoutItemUpdate struct {
 	Consumable    *bool  `json:"consumable,omitempty"`
 }
 
-// LoadoutItemTick is the body of the tick request.
+// LoadoutItemTick is the body of the tick request. client_id and client_seq
+// are the optional ordering fence (ADR-007): both or neither.
 type LoadoutItemTick struct {
-	Ticked bool `json:"ticked"`
+	Ticked    bool    `json:"ticked"`
+	ClientID  *string `json:"client_id,omitempty" minLength:"16" maxLength:"64"`
+	ClientSeq *int64  `json:"client_seq,omitempty" minimum:"1" maximum:"9007199254740991"`
 }
 
-// LoadoutItemTickResult is the response of the tick request.
+// LoadoutItemTickResult is the response of the tick request. client_seq is the
+// echo of a fenced request and is absent for an unfenced one.
 type LoadoutItemTickResult struct {
-	LoadoutItemID int64 `json:"loadout_item_id"`
-	Ticked        bool  `json:"ticked"`
+	LoadoutItemID int64  `json:"loadout_item_id"`
+	Ticked        bool   `json:"ticked"`
+	ClientSeq     *int64 `json:"client_seq,omitempty"`
 }
 
 // LoadoutItemPublic is an item of a public loadout.

@@ -35,8 +35,9 @@ import (
 //     judgeReviewSource in contribution_review.go) and the route handlers.
 //   - Step 4 of D-4 (a product code passes to G when G has none, BR-035 AC-6)
 //     belongs to milestone E: gear.gearProductCode does not exist before
-//     migration 000014, so there is nothing to copy yet. It must be added to
-//     closeContribution, between steps 3 and 5, when 000014 lands.
+//     milestone E's migration (000015_codes; 000014 is the progress fence,
+//     ADR-007), so there is nothing to copy yet. It must be added to
+//     closeContribution, between steps 3 and 5, when that migration lands.
 
 // The two outcomes a closure row records (migration 000013).
 const (

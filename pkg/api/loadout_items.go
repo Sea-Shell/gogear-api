@@ -435,17 +435,18 @@ func UpdateLoadoutItem(c *gin.Context) {
 // TickLoadoutItem sets whether an item is packed.
 //
 //	@Summary		Tick loadout item
-//	@Description	Set (not toggle) the packed state of an item of a loadout owned by the caller. Setting the value it already has succeeds and changes nothing. An item that was removed, or a loadout that is gone or not the caller's, is 404 and changes nothing.
+//	@Description	Set (not toggle) the packed state of an item of a loadout owned by the caller. Setting the value it already has succeeds and changes nothing. An item that was removed, or a loadout that is gone or not the caller's, is 404 and changes nothing. The body may carry the ordering fence, client_id (16 to 64 of A-Z a-z 0-9 - _) and client_seq (integer 1 to 9007199254740991), both or neither; exactly one, null or an invalid value is 400. A fenced request is applied when the API has no request of that client_id for the item or only a lower client_seq; the 200 body echoes client_seq. The same client_seq with the same value is answered 200 and changes nothing. A lower client_seq, or the same one with another value, is 409 with the superseded body and changes nothing. Requests without the pair, and requests of another client_id, are not affected and the last one decided wins.
 //	@Security		BearerAuth
 //	@Tags			Loadouts
 //	@Accept			json
 //	@Produce		json
 //	@Param			loadout	path		int					true	"Loadout ID"
 //	@Param			item	path		int					true	"Item ID"
-//	@Param			body	body		models.LoadoutItemTick	true	"ticked (boolean, required)"
+//	@Param			body	body		models.LoadoutItemTick	true	"ticked (boolean, required); client_id and client_seq (optional, together)"
 //	@Success		200		{object}	models.LoadoutItemTickResult
 //	@Failure		400		{object}	models.Error
 //	@Failure		404		{object}	models.Error
+//	@Failure		409		{object}	models.LoadoutProgressSuperseded
 //	@Failure		500		{object}	models.Error
 //	@Router			/api/v1/loadout/{loadout}/item/{item}/tick [post]
 func TickLoadoutItem(c *gin.Context) {
@@ -471,6 +472,7 @@ func TickLoadoutItem(c *gin.Context) {
 
 	ctx := c.Request.Context()
 	var ticked bool
+	var fence *progressFence
 	err = inTx(ctx, db, func(tx *sql.Tx) error {
 		var one int
 		err := tx.QueryRowContext(ctx, `SELECT 1 FROM loadout_items WHERE `+itemInOwnedLoadout,
@@ -484,6 +486,7 @@ func TickLoadoutItem(c *gin.Context) {
 
 		var body struct {
 			Ticked *bool `json:"ticked"`
+			progressFenceFields
 		}
 		if err := json.Unmarshal(data, &body); err != nil {
 			return badRequest(err.Error())
@@ -491,17 +494,25 @@ func TickLoadoutItem(c *gin.Context) {
 		if body.Ticked == nil {
 			return badRequest("ticked (true or false) is required")
 		}
+		if fence, err = body.progressFenceFields.parse(); err != nil {
+			return err
+		}
 		ticked = *body.Ticked
-		res, err := tx.ExecContext(ctx, `UPDATE loadout_items SET ticked = ? WHERE `+itemInOwnedLoadout,
-			ticked, itemID, loadoutID, loadoutID, userID)
-		return affectedOne(res, err, errItemNotFound)
+		return itemTickFence.apply(ctx, tx, itemID, fence, ticked, func() error {
+			res, err := tx.ExecContext(ctx, `UPDATE loadout_items SET ticked = ? WHERE `+itemInOwnedLoadout,
+				ticked, itemID, loadoutID, loadoutID, userID)
+			return affectedOne(res, err, errItemNotFound)
+		})
 	})
 	if err != nil {
+		if fence != nil && respondFenced(c, log, err, models.LoadoutProgressSuperseded{LoadoutItemID: &itemID, ClientSeq: fence.seq}) {
+			return
+		}
 		respondItemError(c, log, err)
 		return
 	}
 
-	c.JSON(http.StatusOK, models.LoadoutItemTickResult{LoadoutItemID: itemID, Ticked: ticked})
+	c.JSON(http.StatusOK, models.LoadoutItemTickResult{LoadoutItemID: itemID, Ticked: ticked, ClientSeq: fence.echo()})
 }
 
 // DeleteLoadoutItem removes an item from a loadout.
