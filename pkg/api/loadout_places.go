@@ -636,17 +636,18 @@ func OrderLoadoutPlaces(c *gin.Context) {
 // CloseLoadoutPlace sets whether a place is closed.
 //
 //	@Summary		Close or open loadout place
-//	@Description	Set (not toggle) the closed state of Worn, Last minute or a bag of a loadout owned by the caller, whatever the ticks of its items. Setting the value it already has succeeds. Never changes a tick or the closed state of another place. A place ID of 0 or a non-number ("no place" cannot be closed) is 400; an unknown or foreign place is 404; a missing or non-boolean closed is 400.
+//	@Description	Set (not toggle) the closed state of Worn, Last minute or a bag of a loadout owned by the caller, whatever the ticks of its items. Setting the value it already has succeeds. Never changes a tick or the closed state of another place. The body may carry the ordering fence, client_id (16 to 64 of A-Z a-z 0-9 - _) and client_seq (integer 1 to 9007199254740991), both or neither; exactly one, null or an invalid value is 400. A fenced request is applied when the API has no request of that client_id for the place or only a lower client_seq; the 200 body echoes client_seq. The same client_seq with the same value is answered 200 and changes nothing. A lower client_seq, or the same one with another value, is 409 with the superseded body and changes nothing. Requests without the pair, and requests of another client_id, are not affected and the last one decided wins. A place ID of 0 or a non-number ("no place" cannot be closed) is 400; an unknown or foreign place is 404; a missing or non-boolean closed is 400.
 //	@Security		BearerAuth
 //	@Tags			Loadouts
 //	@Accept			json
 //	@Produce		json
 //	@Param			loadout	path		int						true	"Loadout ID"
 //	@Param			place	path		int						true	"Place ID"
-//	@Param			body	body		models.LoadoutPlaceClose	true	"closed (boolean, required)"
+//	@Param			body	body		models.LoadoutPlaceClose	true	"closed (boolean, required); client_id and client_seq (optional, together)"
 //	@Success		200		{object}	models.LoadoutPlaceCloseResult
 //	@Failure		400		{object}	models.Error
 //	@Failure		404		{object}	models.Error
+//	@Failure		409		{object}	models.LoadoutProgressSuperseded
 //	@Failure		500		{object}	models.Error
 //	@Router			/api/v1/loadout/{loadout}/place/{place}/close [post]
 func CloseLoadoutPlace(c *gin.Context) {
@@ -670,6 +671,7 @@ func CloseLoadoutPlace(c *gin.Context) {
 
 	ctx := c.Request.Context()
 	var closed bool
+	var fence *progressFence
 	err = inTx(ctx, db, func(tx *sql.Tx) error {
 		if err := ownedLoadout(ctx, tx, loadoutID, userID); err != nil {
 			return err
@@ -679,6 +681,7 @@ func CloseLoadoutPlace(c *gin.Context) {
 		}
 		var body struct {
 			Closed *bool `json:"closed"`
+			progressFenceFields
 		}
 		if err := json.Unmarshal(data, &body); err != nil {
 			return badRequest(err.Error())
@@ -686,17 +689,26 @@ func CloseLoadoutPlace(c *gin.Context) {
 		if body.Closed == nil {
 			return badRequest("closed (true or false) is required")
 		}
+		var err error
+		if fence, err = body.progressFenceFields.parse(); err != nil {
+			return err
+		}
 		closed = *body.Closed
-		res, err := tx.ExecContext(ctx,
-			`UPDATE loadout_places SET closed = ? WHERE placeId = ? AND loadoutId = ?`, closed, placeID, loadoutID)
-		return affectedOne(res, err, errPlaceNotFound)
+		return placeCloseFence.apply(ctx, tx, placeID, fence, closed, func() error {
+			res, err := tx.ExecContext(ctx,
+				`UPDATE loadout_places SET closed = ? WHERE placeId = ? AND loadoutId = ?`, closed, placeID, loadoutID)
+			return affectedOne(res, err, errPlaceNotFound)
+		})
 	})
 	if err != nil {
+		if fence != nil && respondIfSuperseded(c, err, models.LoadoutProgressSuperseded{PlaceID: &placeID, ClientSeq: fence.seq}) {
+			return
+		}
 		respondPlaceError(c, log, err)
 		return
 	}
 
-	c.JSON(http.StatusOK, models.LoadoutPlaceCloseResult{PlaceID: placeID, Closed: closed})
+	c.JSON(http.StatusOK, models.LoadoutPlaceCloseResult{PlaceID: placeID, Closed: closed, ClientSeq: fence.echo()})
 }
 
 // DeleteLoadoutPlace removes a bag or Last minute from a loadout.

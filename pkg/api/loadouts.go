@@ -173,7 +173,7 @@ func GetLoadout(c *gin.Context) {
 // GetLoadoutFull returns a loadout with its places and items.
 //
 //	@Summary		Get loadout board
-//	@Description	Get one loadout of the caller with all its places (Worn, Last minute, then bags by position) and all its items (by item ID), read from one transaction so the three parts describe one state. Unknown and other users' loadouts both return 404.
+//	@Description	Get one loadout of the caller with all its places (Worn, Last minute, then bags by position) and all its items (by item ID), read from one transaction so the three parts describe one state. Unknown and other users' loadouts both return 404. progress_fence is 1: this build enforces the client_id and client_seq ordering fence on the tick and close routes; a build without the field does not.
 //	@Security		BearerAuth
 //	@Tags			Loadouts
 //	@Accept			json
@@ -212,7 +212,7 @@ func GetLoadoutFull(c *gin.Context) {
 		if err != nil {
 			return err
 		}
-		full = models.LoadoutFull{Loadout: *loadout, Places: places, Items: *items}
+		full = models.LoadoutFull{Loadout: *loadout, Places: places, Items: *items, ProgressFence: progressFenceVersion}
 		return nil
 	})
 	if err != nil {

@@ -48,13 +48,31 @@ type LoadoutPlaceOrder struct {
 	PlaceIDs []int64 `json:"place_ids"`
 }
 
-// LoadoutPlaceClose is the body of the place close request.
+// LoadoutPlaceClose is the body of the place close request. client_id and
+// client_seq are the optional ordering fence (ADR-007): both or neither.
 type LoadoutPlaceClose struct {
-	Closed bool `json:"closed"`
+	Closed    bool    `json:"closed"`
+	ClientID  *string `json:"client_id,omitempty" minLength:"16" maxLength:"64"`
+	ClientSeq *int64  `json:"client_seq,omitempty" minimum:"1" maximum:"9007199254740991"`
 }
 
 // LoadoutPlaceCloseResult is the response of the place close request.
+// client_seq is the echo of a fenced request and is absent for an unfenced one.
 type LoadoutPlaceCloseResult struct {
-	PlaceID int64 `json:"place_id"`
-	Closed  bool  `json:"closed"`
+	PlaceID   int64  `json:"place_id"`
+	Closed    bool   `json:"closed"`
+	ClientSeq *int64 `json:"client_seq,omitempty"`
+}
+
+// LoadoutProgressSuperseded is the 409 body of a fenced tick or close that the
+// API refused because it had already applied a request of the same client_id
+// with a higher client_seq (or the same client_seq with another value) to the
+// same item or place. Nothing was written. Exactly one of loadout_item_id
+// (tick) and place_id (close) is present.
+type LoadoutProgressSuperseded struct {
+	Error            string `json:"error" example:"superseded"`
+	LoadoutItemID    *int64 `json:"loadout_item_id,omitempty"`
+	PlaceID          *int64 `json:"place_id,omitempty"`
+	ClientSeq        int64  `json:"client_seq"`
+	AppliedClientSeq int64  `json:"applied_client_seq"`
 }
