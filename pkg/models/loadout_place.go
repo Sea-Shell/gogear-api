@@ -21,6 +21,10 @@ type LoadoutPlace struct {
 	MeasuredWeightSource *string `json:"measured_weight_source"`
 	ParentPlaceID        *int64  `json:"parent_place_id"`
 	Position             *int64  `json:"position"`
+	// The bag gear's state for the owner (ARS-001 section 3), and the decline
+	// reason when it is "not_approved"; both null for Worn and Last minute.
+	GearCatalogState *string `json:"gear_catalog_state" enums:"approved,private,waiting,not_approved"`
+	GearStateReason  *string `json:"gear_state_reason"`
 }
 
 // LoadoutPlaceInsert is the body of the place insert request. place_kind is

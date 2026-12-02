@@ -26,9 +26,12 @@ func (e *authzEnv) refresh(token string) (status int, access string, isAdmin boo
 	return w.Code, r.AccessToken, r.User.IsAdmin
 }
 
-func (e *authzEnv) deleteCategory(token string, id int64) int {
+// archiveCategory is the admin-only write these tests probe a token with: it
+// is 200 for an admin and 403 for anyone else (category delete no longer
+// deletes, ADR-005 D-8).
+func (e *authzEnv) archiveCategory(token string, id int64) int {
 	e.T.Helper()
-	return e.Do(http.MethodDelete, fmt.Sprintf("/api/v1/category/%d/delete", id), token, nil).Code
+	return e.Do(http.MethodPost, fmt.Sprintf("/api/v1/category/%d/archive", id), token, nil).Code
 }
 
 func TestRefresh_DemotedAdminGetsNonAdminToken(t *testing.T) {
@@ -48,7 +51,7 @@ func TestRefresh_DemotedAdminGetsNonAdminToken(t *testing.T) {
 	if isAdmin {
 		t.Error("refresh response claims admin for a demoted user")
 	}
-	if got := env.deleteCategory(fresh, cat); got != http.StatusForbidden {
+	if got := env.archiveCategory(fresh, cat); got != http.StatusForbidden {
 		t.Fatalf("refreshed token of demoted admin reached an admin operation: %d", got)
 	}
 	if env.Count("gear_category", "categoryId = ?", cat) != 1 {
@@ -62,7 +65,7 @@ func TestRefresh_PromotedUserGetsAdminToken(t *testing.T) {
 	cat := env.SeedCategory("packs")
 	old := env.Token(b, false)
 
-	if got := env.deleteCategory(old, cat); got != http.StatusForbidden {
+	if got := env.archiveCategory(old, cat); got != http.StatusForbidden {
 		t.Fatalf("precondition: non-admin token delete = %d", got)
 	}
 	if _, err := env.DB.Exec(`UPDATE users SET userIsAdmin = 1 WHERE userId = ?`, b); err != nil {
@@ -72,7 +75,7 @@ func TestRefresh_PromotedUserGetsAdminToken(t *testing.T) {
 	if status != http.StatusOK || !isAdmin {
 		t.Fatalf("refresh = %d admin=%v", status, isAdmin)
 	}
-	if got := env.deleteCategory(fresh, cat); got != http.StatusOK {
+	if got := env.archiveCategory(fresh, cat); got != http.StatusOK {
 		t.Fatalf("promoted user's refreshed token cannot use admin operation: %d", got)
 	}
 }
@@ -111,7 +114,7 @@ func TestAdminOperationsRefuseNonAdminTokenWhenAudiencesCollide(t *testing.T) {
 	b := env.SeedUser("bob", "bob@example.com", false)
 	cat := env.SeedCategory("boots")
 
-	if got := env.deleteCategory(env.Token(b, false), cat); got != http.StatusForbidden {
+	if got := env.archiveCategory(env.Token(b, false), cat); got != http.StatusForbidden {
 		t.Fatalf("non-admin token authorized an admin operation under equal audiences: %d", got)
 	}
 	if env.Count("gear_category", "categoryId = ?", cat) != 1 {
@@ -134,7 +137,7 @@ func TestIssueServiceToken_AudienceMatchesStoredRole(t *testing.T) {
 		if admin {
 			want = http.StatusOK
 		}
-		if got := env.deleteCategory(tok, cat); got != want {
+		if got := env.archiveCategory(tok, cat); got != want {
 			t.Errorf("admin=%v token: delete = %d, want %d", admin, got, want)
 		}
 	}

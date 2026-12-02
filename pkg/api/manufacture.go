@@ -2,6 +2,7 @@ package endpoints
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
@@ -41,9 +42,12 @@ func GetManufacture(c *gin.Context) {
 	var paramManufacturer models.Manufacture
 	fields := utils.GetDBFieldNames(reflect.TypeOf(paramManufacturer))
 
-	baseQuery := fmt.Sprintf("SELECT %s FROM manufacture WHERE manufactureID = ? LIMIT 1", strings.Join(fields, ", "))
+	// A maker the caller cannot see is read as no row: the same response as an
+	// unknown ID (OC-002 G-2).
+	visible, visibleArgs := makerVisibleSQL("manufacture", c.MustGet("user_id_int64").(int64))
+	baseQuery := fmt.Sprintf("SELECT %s FROM manufacture WHERE manufactureID = ? AND %s LIMIT 1", strings.Join(fields, ", "), visible)
 
-	row := db.QueryRow(baseQuery, manufacture)
+	row := db.QueryRow(baseQuery, append([]any{manufacture}, visibleArgs...)...)
 
 	dest, err := utils.GetScanFields(paramManufacturer)
 	if err != nil {
@@ -73,7 +77,7 @@ func GetManufacture(c *gin.Context) {
 }
 
 // @Summary		List manufacture
-// @Description	Get a list of manufacturers
+// @Description	Get a list of manufacturers. Archived makers are left out (single reads still return them, with manufacture_is_archived).
 // @Security		BearerAuth
 // @Tags			Manufacture
 // @Accept			json
@@ -146,84 +150,55 @@ func ListManufacture(c *gin.Context) {
 		}
 	}
 
-	whereClause := ""
+	// The visibility rule is always applied; the requested IDs narrow it. An
+	// archived maker is never offered (ADR-005 D-8): the count and the page
+	// share this filter.
+	visible, visibleArgs := makerVisibleSQL("manufacture", c.MustGet("user_id_int64").(int64))
+	whereClause := " WHERE " + visible + " AND manufacture.manufactureArchived = 0"
 	if len(conditions) > 0 {
-		whereClause = " WHERE " + strings.Join(conditions, " OR ")
+		whereClause += " AND (" + strings.Join(conditions, " OR ") + ")"
 	}
-
-	baseCountQuery := "SELECT COUNT(*) FROM manufacture"
-	countQuery := baseCountQuery + whereClause
-
-	var totalCount int
-	err = db.QueryRow(countQuery, manufactureParams...).Scan(&totalCount)
-	if err != nil {
-		log.Errorf("Error getting GearCount database: %#v", err)
-		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-		return
-	}
-
-	start := strconv.Itoa((pageInt - 1) * limitInt)
-	totalPages := int(math.Ceil(float64(totalCount) / float64(limitInt)))
-
-	startInt, err := strconv.Atoi(start)
-	if err != nil {
-		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-		return
-	}
-
-	var paramManufacturer models.Manufacture
-	fields := utils.GetDBFieldNames(reflect.TypeOf(paramManufacturer))
-
-	baseQuery := fmt.Sprintf(`SELECT %s FROM manufacture`, strings.Join(fields, ", "))
-
-	queryLimit := " LIMIT ?, ?"
-
-	query := baseQuery + whereClause + queryLimit
-
-	log.Debugf("Query: %s | Params: %#v", query, append(manufactureParams, startInt, limitInt))
-
-	rows, err := db.Query(query, append(manufactureParams, startInt, limitInt)...)
-	if err != nil {
-		log.Errorf("Query error: %#v", err.Error())
-		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-		return
-	}
-	defer rows.Close()
-
-	dest, err := utils.GetScanFields(paramManufacturer)
-	if err != nil {
-		log.Errorf("Error getting destination arguments: %#v", err)
-		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-		return
-	}
+	manufactureParams = append(visibleArgs, manufactureParams...)
 
 	var manufactureList []models.Manufacture
+	var totalCount int
+	var paramManufacturer models.Manufacture
+	fields := utils.GetDBFieldNames(reflect.TypeOf(paramManufacturer))
+	start := (pageInt - 1) * limitInt
 
-	for rows.Next() {
-		err = rows.Scan(dest...)
+	// The count and the page come from one snapshot (OC-002 G-4).
+	err = readSnapshot(c.Request.Context(), db, func(q sqlRunner) error {
+		if err := q.QueryRowContext(c.Request.Context(), "SELECT COUNT(*) FROM manufacture"+whereClause, manufactureParams...).Scan(&totalCount); err != nil {
+			return fmt.Errorf("count manufacture: %w", err)
+		}
+		query := fmt.Sprintf("SELECT %s FROM manufacture", strings.Join(fields, ", ")) + whereClause + " ORDER BY manufacture.manufactureId LIMIT ?, ?"
+		rows, err := q.QueryContext(c.Request.Context(), query, append(manufactureParams[:len(manufactureParams):len(manufactureParams)], start, limitInt)...)
 		if err != nil {
-			if err == sql.ErrNoRows {
-				log.Errorf("No gear found")
-				c.IndentedJSON(http.StatusNotFound, models.Error{Error: "No results"})
-				return
+			return fmt.Errorf("list manufacture: %w", err)
+		}
+		defer rows.Close()
+
+		dest, err := utils.GetScanFields(paramManufacturer)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			if err := rows.Scan(dest...); err != nil {
+				return fmt.Errorf("scan manufacture: %w", err)
 			}
-			log.Errorf("Scan error: %#v", err)
-			c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-			return
+			for i := 0; i < reflect.TypeOf(paramManufacturer).NumField(); i++ {
+				reflect.ValueOf(&paramManufacturer).Elem().Field(i).Set(reflect.ValueOf(dest[i]).Elem())
+			}
+			manufactureList = append(manufactureList, paramManufacturer)
 		}
-
-		for i := 0; i < reflect.TypeOf(paramManufacturer).NumField(); i++ {
-			reflect.ValueOf(&paramManufacturer).Elem().Field(i).Set(reflect.ValueOf(dest[i]).Elem())
-		}
-
-		manufactureList = append(manufactureList, paramManufacturer)
-	}
-
-	if err := rows.Err(); err != nil {
-		log.Errorf("Row iteration error: %#v", err)
+		return rows.Err()
+	})
+	if err != nil {
+		log.Errorf("Error reading manufacture list: %#v", err)
 		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
 		return
 	}
+	totalPages := int(math.Ceil(float64(totalCount) / float64(limitInt)))
 
 	payload := models.ResponsePayload{
 		TotalItemCount: totalCount,
@@ -257,7 +232,7 @@ func ListManufacture(c *gin.Context) {
 }
 
 // @Summary		Update manufacture with ID
-// @Description	Update manufacture identified by ID
+// @Description	Update manufacture identified by ID. Requires a JWT issued with the admin audience. Only the name changes. manufacture_is_archived is read-only: it is ignored when sent, and only the archive route sets it. An unknown ID, or a maker that is not approved, is 404.
 // @Security		BearerAuth
 // @Tags			Manufacture
 // @Accept			json
@@ -267,6 +242,8 @@ func ListManufacture(c *gin.Context) {
 // @Success		200			{object}	models.Status		"status: success when all goes well"
 // @Failure		default		{object}	models.Error
 // @Failure		400		{object}	models.Error
+// @Failure		403		{object}	models.Error	"admin privileges required"
+// @Failure		404		{object}	models.Error
 // @Router			/api/v1/manufacture/{manufacture}/update [post]
 func UpdateManufacture(c *gin.Context) {
 	c.Header("Content-Type", "application/json")
@@ -290,7 +267,7 @@ func UpdateManufacture(c *gin.Context) {
 }
 
 // @Summary		Insert new manufacture
-// @Description	Insert new manufacture with corresponding values
+// @Description	Insert new manufacture with corresponding values. Requires a JWT issued with the admin audience. manufacture_is_archived is read-only: it is ignored when sent, a new maker is never archived, and only the archive route archives one.
 // @Security		BearerAuth
 // @Tags			Manufacture
 // @Accept			json
@@ -298,6 +275,7 @@ func UpdateManufacture(c *gin.Context) {
 // @Param			request	body		models.Manufacture	true	"query params"	test
 // @Success		200		{object}	models.Manufacture	"status: success when all goes well"
 // @Failure		default	{object}	models.Error
+// @Failure		403		{object}	models.Error	"admin privileges required"
 // @Router			/api/v1/manufacture/insert [put]
 func InsertManufacture(c *gin.Context) {
 	c.Header("Content-Type", "application/json")
@@ -306,6 +284,22 @@ func InsertManufacture(c *gin.Context) {
 	db := c.MustGet("db").(*sql.DB)
 
 	data, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
+		log.Error(err.Error())
+		return
+	}
+
+	// manufacture_is_archived is read-only: a new maker is never archived,
+	// whatever the body says (ADR-005 D-8).
+	var body models.Manufacture
+	if err := json.Unmarshal(data, &body); err != nil {
+		c.JSON(http.StatusBadRequest, models.Error{Error: err.Error()})
+		log.Error(err.Error())
+		return
+	}
+	body.ManufactureIsArchived = false
+	data, err = json.Marshal(body)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
 		log.Error(err.Error())
@@ -322,18 +316,35 @@ func InsertManufacture(c *gin.Context) {
 	c.JSON(http.StatusOK, createdObject)
 }
 
-// @Summary		Delete manufacture with ID
-// @Description	Delete manufacture with corresponding ID value
+// @Summary		Delete manufacture with ID (never deletes)
+// @Description	A maker is archived, never deleted: every known maker is refused with 409 and nothing changes, whether or not gear uses it. An unknown ID is 404. Requires a JWT issued with the admin audience. Use the archive route.
 // @Security		BearerAuth
 // @Tags			Manufacture
 // @Accept			json
 // @Produce		json
-// @Param			manufacture	path		int				true	"Unique ID of manufacture you want to update"
-// @Success		200			{object}	models.Status	"status: success when all goes well"
-// @Failure		default		{object}	models.Error
-// @Failure		409		{object}	models.Error
+// @Param			manufacture	path		int	true	"Unique ID of manufacture"
+// @Failure		400		{object}	models.Error
+// @Failure		403		{object}	models.Error	"admin privileges required"
+// @Failure		404		{object}	models.Error
+// @Failure		409		{object}	models.Error	"makers, categories and top categories cannot be deleted; archive them instead"
+// @Failure		default	{object}	models.Error
 // @Router			/api/v1/manufacture/{manufacture}/delete [delete]
 func DeleteManufature(c *gin.Context) {
-	c.Header("Content-Type", "application/json")
-	deleteCatalogRow(c, "manufacture", "manufactureId", "manufactureName", "manufacture", "Manufacturer")
+	deleteRefusedHandler(archivableMaker)(c)
+}
+
+// @Summary		Archive manufacture with ID
+// @Description	Archives a maker: its gear keeps it and still reports it, but it is left out of the maker list and can no longer be newly assigned to gear (409). The answer does not depend on what uses the maker. Archiving an archived maker is 200 again. A body is ignored. Nothing restores an archived maker. Requires a JWT issued with the admin audience.
+// @Security		BearerAuth
+// @Tags			Manufacture
+// @Produce		json
+// @Param			manufacture	path		int	true	"Unique ID of manufacture you want to archive"
+// @Success		200		{object}	models.Status	"status: success"
+// @Failure		400		{object}	models.Error
+// @Failure		403		{object}	models.Error	"admin privileges required"
+// @Failure		404		{object}	models.Error
+// @Failure		default	{object}	models.Error
+// @Router			/api/v1/manufacture/{manufacture}/archive [post]
+func ArchiveManufacture(c *gin.Context) {
+	archiveHandler(archivableMaker)(c)
 }

@@ -3,13 +3,14 @@ type: Log
 title: Anchors change log
 description: Chronological record of changes to the anchors bundle.
 tags: [log]
-timestamp: 2026-12-01T00:00:00Z
+timestamp: 2026-12-01T20:01:41Z
 ---
 
 # Anchors change log
 
 ## 2026-12-01
 
+- **Amendment:** [Loadout planning and packing decisions](/docs/anchors/loadout-planning-and-packing.md) records the owner's answers to Loom questions `26789a61` (LP9, fresh review refusals) and `8b62ea71` (LP10, archives instead of deletes for shared makers, categories and top categories). Source: the owner's “yes” relayed in Loom result `f30a536c-66c9-4a82-8acf-9a9886a369d4`. Updated the [anchor index](/docs/anchors/index.md). No implementation change.
 - **Amendment:** [Release and deployment decisions, RD4](/docs/anchors/release-and-deployment.md) records the owner's accepted intent, relayed by the coordinating session: the running API reports its version in `/health`, the version is embedded in the image, and the deployed image is exactly what the release built.
 
 ## 2026-11-23

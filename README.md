@@ -49,7 +49,7 @@ kubectl -n seashell set env deployment/gogear-api GOGEAR_RESTORE_BACKUP=<backup 
 
 The new pod makes the `prerestore` backup, swaps the named backup in, and prints `restored file=...`. While the variable is set the service **never migrates**. If the restored schema is older than the image expects, it prints `restore mode ...` and waits without serving. Then do one of:
 
-- deploy the older release that matches the backup (the `app` part of its name), or
+- deploy the older release that matches the backup's **schema**: the release whose newest migration is the `schema<N>` of the backup name. The `app` part of the name is **not** that release. It is the release that made the backup, which is the newer one that brought the migration (in the example under "Names", `v4.11.0` brought migration 000011 and made a `schema10` backup). Take the release that was running before the upgrade from the deployment history, and check that its `migrations/` ends at `N`, for example `git ls-tree --name-only <tag> migrations/ | tail -1`. Several releases can end at the same migration, so do not infer it from the version number. If you cannot establish which release that was, stop: leave the variable set, deploy nothing, and ask the release owner; or
 - remove the variable, so the next start backs up and migrates again: `kubectl -n seashell set env deployment/gogear-api GOGEAR_RESTORE_BACKUP-`
 
 The next release deploy clears it too: `kubernetes-manifests/deployment.yaml` declares the variable with an empty value, and the deploy applies the manifest in the rollout it does anyway (an empty value means no request). Keep that entry in the manifest. Each value is restored once; a pod restart does not repeat it. To restore the same backup again, add a tag: `GOGEAR_RESTORE_BACKUP=<file name>#2`. A restore to the schema the image expects serves normally.
@@ -92,6 +92,41 @@ Database contains rows that reference a missing parent row; they are left unchan
 ```
 
 The service starts anyway, and nothing is deleted or repaired. The warning only means that those rows exist. New writes that would create such rows are refused. To list them, run `PRAGMA foreign_key_check;` in `sqlite3`; decide per row whether to delete or fix it. Requests that name catalog gear that does not exist now get 404, and deleting a catalog row that other rows still use gets 409.
+
+Migration 000013 (catalog states) does not touch those rows either. It only raises the gear and maker ID counters above every gear or maker ID that such a row already names, so a gear item or maker created later can never be issued an ID that an old row points at, and so cannot appear through that old row. Normal ID allocation is unaffected, except that the next new gear or maker ID may jump forward.
+
+**The raise is permanent.** The counters are `sqlite_sequence` rows (`gear` and `manufacture`). A counter is never lowered, so deleting or fixing the old row afterwards does not lower it. Hand edits of `sqlite_sequence` are not supported.
+
+Two limits follow from a large counter. Both depend on the value the counter has after the upgrade, which is the larger of its value before and the largest ID an old row names:
+
+- **JavaScript clients.** IDs are plain JSON integers. A client that reads numbers as 64-bit floats, such as a browser's `JSON.parse`, rounds integers above 9007199254740991 (2^53 − 1). When the counter is at or above that value, the next IDs are outside that safe range. The API still sends them exactly; this is a client limit, as for `total_weight` (ARS-001 section 3).
+- **Largest ID.** At 9223372036854775807 there is no ID left to issue, and creating gear or a maker fails with "database or disk is full". Removing the old row afterwards does **not** clear this, because the counter stays where it is.
+
+**Check before the upgrade (read-only, on a copy).** Run this against a backup or a `VACUUM INTO` copy made as described above, never against the live file, and open it read-only. It prints two lines, each a counter name and one number: the larger of the counter and the largest ID an old row names. Nothing else is printed, no row content and no user data.
+
+```
+sqlite3 -readonly /path/to/copy.db <<'SQL'
+SELECT 'gear' AS counter,
+       MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'gear'), 0),
+           (SELECT COALESCE(MAX(id), 0)
+            FROM (SELECT gearId AS id FROM user_gear_registrations WHERE typeof(gearId) = 'integer'
+                  UNION ALL
+                  SELECT detachedGearId FROM loadout_items WHERE typeof(detachedGearId) = 'integer'))) AS effective
+UNION ALL
+SELECT 'manufacture',
+       MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'manufacture'), 0),
+           (SELECT COALESCE(MAX(gearManufactureId), 0) FROM gear WHERE typeof(gearManufactureId) = 'integer'));
+SQL
+```
+
+These are the expressions of section 5b of `migrations/000013_gear_catalog_states.up.sql`. Record only the two numbers.
+
+- Both at most 9007199254740990: go ahead. At worst the next ID jumps forward, and the next ID of each table is still a safe JavaScript integer (at most 9007199254740991). Only that next ID is checked here; the IDs issued after it are not, and keep counting up from it, so a counter that starts at 9007199254740990 leaves the safe range with the second new row.
+- Either at or above 9007199254740991: **stop. Do not merge or deploy.** The owner decides, row by row, what to do with the user data in the old rows before this migration ships.
+
+**If gear or maker creation fails after the upgrade.** Removing or fixing the old row does not help (see above). The supported way back is the restore under "Automatic backup before schema migrations, and restore" above: restore the automatic `premigration` backup (its name says `schema12`), deploy the older release that matches that **schema** (not the release named by `app`; if you cannot establish which release that was, stop), decide what to do with the old row, then upgrade again. Everything written after the upgrade is lost by that restore, so first decide whether that loss is acceptable. Do not edit `sqlite_sequence` by hand.
+
+**A database already at version 13 from an unreleased revision.** Migration 000013 exists only on the milestone D branch and has been edited in place. A local or development database that an earlier revision already marked version 13 has no ID floors (and none of what later revisions add), and the migration tool does not run 000013 again. Treat such a database as disposable and rebuild it from a version 12 copy. No repair migration exists.
 
 ### First Google sign-in after the upgrade
 

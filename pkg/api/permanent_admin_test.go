@@ -72,7 +72,7 @@ func TestPermanentAdmin_RevocationRefusedForEveryCaller(t *testing.T) {
 	}
 	decodeJSON(t, r, &tok)
 	cat := env.SeedCategory("tents")
-	expectStatus(t, env.Do(http.MethodDelete, fmt.Sprintf("/api/v1/category/%d/delete", cat), tok.AccessToken, nil), http.StatusOK)
+	expectStatus(t, env.Do(http.MethodPost, fmt.Sprintf("/api/v1/category/%d/archive", cat), tok.AccessToken, nil), http.StatusOK)
 }
 
 // Precedence (BR-018 AC-4): a non-admin is refused as non-admin, and an unknown

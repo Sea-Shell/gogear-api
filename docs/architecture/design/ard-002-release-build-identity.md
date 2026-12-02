@@ -3,12 +3,12 @@ type: Architecture Design
 title: ARD-002 Release build identity - /health version and pre-deploy image verification
 description: How gogear-api realizes BR-039 and BR-022 AC-9 - /health reports the version embedded through main.appVersion, the release build uses the verified tag checkout as an explicit path context, the pushed digest is fetched from the registry and run as a disposable container, and only a digest that passed reaches the deploy job. Records the checks, the supplemental provenance check and its unverified limits, and the evidence.
 tags: [architecture, release, deployment, ci-cd, health, build-version, github-actions, docker]
-timestamp: 2026-12-01T00:00:00Z
+timestamp: 2026-12-02T00:00:00Z
 ---
 
 # ARD-002 — Release build identity: `/health` version and pre-deploy image verification
 
-**Status:** Implemented on branch `feat/release-build-identity`; not merged, not released, not run on a GitHub runner. The architect decided the two points the first draft left open on 2026-12-01 (Loom session `ses_dccc3ce15ffebtQa2JbBB1i4Ry`): P-1 stays supplemental, and the baseline `latest` push is kept; both are recorded under "Decisions taken". Independent review is pending. This document does not change [BR-039](/docs/requirements/requirements/br-039-health-reports-running-build-version.md), [BR-022](/docs/requirements/requirements/br-022-merge-to-main-releases-and-deploys.md) AC-9 or [ADR-002](/docs/architecture/decisions/adr-002-zero-touch-release-deploy-and-seeding.md). It adds no signing, SBOM, readiness check or Kubernetes access.
+**Status:** Implemented, merged as PR #504 (`1d1042e`, 2026-12-01) and released as `v4.13.0`; [run 46764208607](https://github.com/Sea-Shell/gogear-api/actions/runs/46764208607) at that commit ran it on a GitHub runner and completed successfully (corrected 2026-12-02 from the pre-merge wording). The architect decided the two points the first draft left open on 2026-12-01 (Loom session `ses_dccc3ce15ffebtQa2JbBB1i4Ry`): P-1 stays supplemental, and the baseline `latest` push is kept; both are recorded under "Decisions taken". Independent review is pending. This document does not change [BR-039](/docs/requirements/requirements/br-039-health-reports-running-build-version.md), [BR-022](/docs/requirements/requirements/br-022-merge-to-main-releases-and-deploys.md) AC-9 or [ADR-002](/docs/architecture/decisions/adr-002-zero-touch-release-deploy-and-seeding.md). It adds no signing, SBOM, readiness check or Kubernetes access.
 
 ## In brief
 

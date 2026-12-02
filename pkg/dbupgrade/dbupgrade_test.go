@@ -539,8 +539,13 @@ func TestRestore(t *testing.T) {
 	}
 	mustContain(t, res.out,
 		"gogear-api backup: restored file="+old.path+" schema=10 app="+appV+"; replaced database kept as file="+pre.path,
-		"gogear-api backup: restore mode schema=10 latest="+latestS+"; not migrating and not serving")
-	mustNotContain(t, res.out, "gogear-api migrations:")
+		// The whole line: an operator follows it, so the release it names is
+		// the older one that matches the schema, never the one that made the
+		// backup (ADR-006 D-6).
+		"gogear-api backup: restore mode schema=10 latest="+latestS+"; not migrating and not serving. "+
+			"Deploy the older release whose newest migration is 10, not the release named by app=<version> in the backup name (that release made the backup), "+
+			"or remove GOGEAR_RESTORE_BACKUP to migrate again")
+	mustNotContain(t, res.out, "gogear-api migrations:", "release that matches schema", "app=<version> of the backup")
 
 	t.Run("same value again", func(t *testing.T) {
 		before := len(e.backups())

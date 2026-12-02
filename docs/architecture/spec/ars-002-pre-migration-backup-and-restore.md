@@ -109,7 +109,7 @@ gogear-api backup: dirty schema=<N>; a previous migration failed. Restore with: 
 gogear-api backup: restored file=<path> schema=<N> app=<version>; replaced database kept as file=<path>|none
 gogear-api backup: restore already done value=<value>; remove GOGEAR_RESTORE_BACKUP or add #<tag> to restore again
 gogear-api backup: restore FAILED reason=invalid-name|not-found|verify|prerestore-backup|swap; database unchanged
-gogear-api backup: restore mode schema=<N> latest=<M>; not migrating and not serving. Deploy the release that matches schema <N> (app=<version> of the backup), or remove GOGEAR_RESTORE_BACKUP to migrate again
+gogear-api backup: restore mode schema=<N> latest=<M>; not migrating and not serving. Deploy the older release whose newest migration is <N>, not the release named by app=<version> in the backup name (that release made the backup), or remove GOGEAR_RESTORE_BACKUP to migrate again
 ```
 
 The same reasons are also logged through the logger at error level. Only `skipped`, `kept`, `created` and `removed` are info lines.

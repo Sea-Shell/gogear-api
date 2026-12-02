@@ -120,11 +120,14 @@ func InsertLoadoutItem(c *gin.Context) {
 		} else {
 			// Legacy path (ADR-004 D-2): the lowest registration of this gear
 			// that the caller owns, else a legacy item reading the gear live.
-			var exists bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM gear WHERE gearId = ?)`, *body.GearID).Scan(&exists); err != nil {
+			// Gear the caller cannot see is unknown, as for a registration
+			// (OC-002 G-3): a legacy item reads its gear live and would
+			// otherwise publish it to the loadout's reader.
+			visible, err := gearVisibleTo(ctx, tx, *body.GearID, userID)
+			if err != nil {
 				return err
 			}
-			if !exists {
+			if !visible {
 				return errGearNotFound
 			}
 			var lowest sql.NullInt64
@@ -255,7 +258,7 @@ func requireCapableBag(ctx context.Context, q sqlRunner, bagRegistration *int64)
 // ListLoadoutItems lists all items in a loadout.
 //
 //	@Summary		List loadout items
-//	@Description	List all items in a loadout owned by the caller. An empty loadout returns [].
+//	@Description	List all items in a loadout owned by the caller. An empty loadout returns []. Each item reports its gear's state and, for declined gear, the reason. An item whose registration was deleted keeps its snapshot and reports them only while it still names gear the caller may see.
 //	@Security		BearerAuth
 //	@Tags			Loadouts
 //	@Accept			json

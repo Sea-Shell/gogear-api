@@ -47,6 +47,17 @@ type UserGear struct {
 	UnitWeight           *int64  `json:"unit_weight"`
 	WeightSource         string  `json:"weight_source"`
 	ClosetCount          int64   `json:"closet_count"`
+
+	// The gear's state for its owner (ARS-001 section 3): "approved", or
+	// "private", "waiting" or "not_approved" for the owner's own gear. A legacy
+	// registration whose gear row no longer exists (the registration is kept,
+	// and has no gear to have a state) leaves the field out of the response:
+	// omitted, never "" or null, so the response validates against the four
+	// values in a strict OpenAPI 2 client, which has no null (gear_id is then
+	// 0 and the gear fields are empty). GearStateReason is the decline reason,
+	// null unless "not_approved".
+	GearCatalogState *string `json:"gear_catalog_state,omitempty" enums:"approved,private,waiting,not_approved"`
+	GearStateReason  *string `json:"gear_state_reason"`
 }
 
 // UserGearLink represents the link between a user and their gear. On update
@@ -73,4 +84,32 @@ type UserGearLinkNoID struct {
 	MeasuredWeight       *int64  `json:"measured_weight,omitempty" db:"measuredWeight"`
 	MeasuredWeightSource *string `json:"measured_weight_source,omitempty" db:"measuredWeightSource" enums:"weighed,guess"`
 	ClosetCount          *int64  `json:"closet_count,omitempty" db:"closetCount"`
+}
+
+// NewGearInput is the request body of PUT /usergear/new-gear (ARS-001 section 4,
+// milestone D; BR-032 AC-1, BR-037 AC-1). Exactly one of ManufactureID and
+// NewManufactureName is given. CatalogState is required and has no default:
+// "catalog" adds a contribution that waits for an admin (an admin's own gear
+// is approved at once), "private" adds a private item only the caller sees.
+// A weight needs its source; a source without a weight is refused. The owner
+// of the new registration is always the caller. The product code and own code
+// fields of milestone E are not part of this request yet.
+type NewGearInput struct {
+	GearName           string  `json:"gear_name"`
+	ManufactureID      *int64  `json:"manufacture_id,omitempty"`
+	NewManufactureName *string `json:"new_manufacture_name,omitempty"`
+	GearCategoryID     int64   `json:"gear_category_id"`
+	GearWeight         *int32  `json:"gear_weight,omitempty"`
+	GearWeightSource   *string `json:"gear_weight_source,omitempty" enums:"maker,weighed"`
+	GearSizeDefinition *string `json:"gear_size_definition,omitempty"`
+	CatalogState       string  `json:"catalog_state" enums:"catalog,private"`
+	ClosetCount        *int64  `json:"closet_count,omitempty"`
+	MaxContainerWeight *int32  `json:"max_container_weight,omitempty"`
+}
+
+// NewGearResult is the response of PUT /usergear/new-gear: the gear created and
+// the caller's registration of it.
+type NewGearResult struct {
+	Gear         Gear     `json:"gear"`
+	Registration UserGear `json:"registration"`
 }

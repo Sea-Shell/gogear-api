@@ -29,7 +29,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Insert new category with corresponding values. Requires a JWT issued with the admin audience. Without category_container (or with null or \"inherit\") the new sub-category has no explicit container setting and follows its top category.",
+                "description": "Insert new category with corresponding values. Requires a JWT issued with the admin audience. Without category_container (or with null or \"inherit\") the new sub-category has no explicit container setting and follows its top category. A category_top_category_id that names no top category is 400. A new sub-category newly assigns its top category, so an archived top category is 409 (\"an archived maker or category cannot be newly assigned\"), after the 400 checks. category_is_archived and top_category_is_archived are read-only and ignored when sent: a new sub-category is never archived, and only the archive route archives one.",
                 "consumes": [
                     "application/json"
                 ],
@@ -70,6 +70,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/models.Error"
                         }
                     },
+                    "409": {
+                        "description": "an archived maker or category cannot be newly assigned",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
                     "default": {
                         "description": "",
                         "schema": {
@@ -86,7 +92,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Get a list of category items, each with its explicit (category_container) and effective (category_is_container) container setting and its top category's (top_category_is_container).",
+                "description": "Get a list of category items; archived sub-categories and sub-categories of an archived top category are left out (single reads still return them, with category_is_archived and top_category_is_archived). Each with its explicit (category_container) and effective (category_is_container) container setting and its top category's (top_category_is_container).",
                 "consumes": [
                     "application/json"
                 ],
@@ -164,6 +170,64 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/v1/category/{category}/archive": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Archives a sub-category: gear keeps it and still reports it, but it is left out of the category list and can no longer be newly assigned to gear (409). The answer does not depend on what uses it. Archiving an archived sub-category is 200 again. A body is ignored. Nothing restores an archived sub-category. Requires a JWT issued with the admin audience.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Category"
+                ],
+                "summary": "Archive category with ID",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Unique ID of category you want to archive",
+                        "name": "category",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "status: success",
+                        "schema": {
+                            "$ref": "#/definitions/models.Status"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "admin privileges required",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "default": {
+                        "description": "",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/category/{category}/delete": {
             "delete": {
                 "security": [
@@ -171,7 +235,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Delete category with corresponding ID value. Requires a JWT issued with the admin audience.",
+                "description": "A sub-category is archived, never deleted: every known sub-category is refused with 409 and nothing changes, whether or not gear uses it. An unknown ID is 404. Requires a JWT issued with the admin audience. Use the archive route.",
                 "consumes": [
                     "application/json"
                 ],
@@ -181,25 +245,37 @@ const docTemplate = `{
                 "tags": [
                     "Category"
                 ],
-                "summary": "Delete category with ID",
+                "summary": "Delete category with ID (never deletes)",
                 "parameters": [
                     {
                         "type": "integer",
-                        "description": "Unique ID of category you want to update",
+                        "description": "Unique ID of category",
                         "name": "category",
                         "in": "path",
                         "required": true
                     }
                 ],
                 "responses": {
-                    "200": {
-                        "description": "status: success when all goes well",
+                    "400": {
+                        "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/models.Status"
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "admin privileges required",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
                         }
                     },
                     "409": {
-                        "description": "Conflict",
+                        "description": "makers, categories and top categories cannot be deleted; archive them instead",
                         "schema": {
                             "$ref": "#/definitions/models.Error"
                         }
@@ -263,7 +339,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Update category identified by ID. Requires a JWT issued with the admin audience. category_container sets the container setting: \"container\" or \"not_container\" sets it, \"inherit\" removes it so the top category's setting applies; absent or null leaves it unchanged; any other value is 400. category_is_container is read-only and ignored.",
+                "description": "Update category identified by ID. Requires a JWT issued with the admin audience. category_container sets the container setting: \"container\" or \"not_container\" sets it, \"inherit\" removes it so the top category's setting applies; absent or null leaves it unchanged; any other value is 400. category_is_container is read-only and ignored. category_is_archived and top_category_is_archived are read-only too: they are ignored when sent, and only the archive route sets them. A category_top_category_id that names no top category is 400. Moving the sub-category under a top category that differs from the stored one newly assigns it: an archived top category is 409 (\"an archived maker or category cannot be newly assigned\"), after the 400 checks. Sending the stored top category back is not an assignment, and an archived sub-category can still be renamed.",
                 "consumes": [
                     "application/json"
                 ],
@@ -278,7 +354,7 @@ const docTemplate = `{
                     {
                         "type": "integer",
                         "description": "Unique ID of category you want to update",
-                        "name": "categoryID",
+                        "name": "category",
                         "in": "path",
                         "required": true
                     },
@@ -307,6 +383,18 @@ const docTemplate = `{
                     },
                     "403": {
                         "description": "admin privileges required",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "an archived maker or category cannot be newly assigned",
                         "schema": {
                             "$ref": "#/definitions/models.Error"
                         }
@@ -427,7 +515,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "List all items inside a container registered to a user",
+                "description": "List all items inside a container registered to a user. Each item is a registration, reported as in the registration list: gear_catalog_state is the gear's state for the owner, omitted for a legacy registration whose gear no longer exists.",
                 "consumes": [
                     "application/json"
                 ],
@@ -475,12 +563,470 @@ const docTemplate = `{
                                         "items": {
                                             "type": "array",
                                             "items": {
-                                                "$ref": "#/definitions/models.FullGear"
+                                                "$ref": "#/definitions/models.UserGear"
                                             }
                                         }
                                     }
                                 }
                             ]
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/contribution/list": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "The caller's own contributions and how each stands: waiting, approved, not approved (with the admin's reason) or merged (with the gear it was merged into, whose name is kept even if that gear is deleted later). A merged contribution has gear_id null and gear_name as contributed. An approved contribution keeps the name it had when it was approved, whatever an admin renames the gear to later. Private items, gear an admin added directly and contributions withdrawn by replacing are not listed. Nobody else's contributions are ever listed, admins included. Newest state change first.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Contributions"
+                ],
+                "summary": "List my contributions",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/models.ContributionListItem"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/contribution/review/list": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Admin only. Every contribution that is waiting for a decision, oldest first: its fields, whether its maker is new, who added it and when it was sent. Private items, declined, approved, merged and withdrawn contributions are never listed, and nothing of the contributor's registrations, measured weights or loadouts is shown. The product code is not listed yet.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Contributions"
+                ],
+                "summary": "List the waiting contributions",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/models.ContributionReviewItem"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/contribution/review/{gear}/approve": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Admin only. Makes the waiting contribution ordinary catalog gear, and its new maker an ordinary maker; both are visible to every user from then on. The contributor's registrations and loadouts are unchanged. Refusals, in this order: 404 for an unknown ID, a private item, gear an admin added directly, another user's declined, merged or withdrawn contribution that this request did not find waiting, and a contribution deleted while it was still waiting (one body for all of them); 409 for an approved contribution, the admin's own declined, merged or withdrawn contribution, and a decision that lost its review round to a competing decision, a replace or a new round (one fixed body that does not say which). A refused request changes nothing. The request body is not read.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Contributions"
+                ],
+                "summary": "Approve a contribution",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "ID of the contribution",
+                        "name": "gear",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/models.Gear"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/contribution/review/{gear}/decline": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Admin only. Makes the waiting contribution \"not approved\" with the given reason, which the contributor sees. It stays invisible to other users and stays usable by the contributor, who can send it again to start a new review round. Refusals, in this order: 404 for the source as for approve; 400 when the reason is missing or blank; 409 as for approve. A refused request changes nothing.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Contributions"
+                ],
+                "summary": "Decline a contribution",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "ID of the contribution",
+                        "name": "gear",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "the reason, not blank",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/models.ContributionDeclineInput"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/models.Gear"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/contribution/review/{gear}/merge": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Admin only. Makes every registration of the waiting contribution refer to the approved gear in gear_id. Everything the contributor provided is kept: each registration with its measured weight, closet count, container links and own code, and every loadout item and bag with its place, quantity, notes, tick and role. Items whose registration was deleted keep their snapshot and name the new gear. The contribution is deleted, with its new maker when no other gear uses it, and its ID is unknown to everyone but its contributor's merged listing. Replies with the approved gear and the number of registrations moved. Refusals, in this order: 404 for the source as for approve; 400 when the body has no whole-number gear_id; 400 when gear_id is the contribution itself; 404 when gear_id is not approved gear (unknown, private or unapproved); 409 as for approve. A refused request changes nothing.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Contributions"
+                ],
+                "summary": "Merge a contribution into existing gear",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "ID of the contribution",
+                        "name": "gear",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "the approved gear to merge into",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/models.ContributionMergeInput"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/models.ContributionMergeResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/contribution/{gear}/replace": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Withdraws the caller's waiting or not-approved contribution and makes every one of the caller's registrations of it refer to the approved gear in gear_id. Everything the caller provided is kept: each registration with its measured weight, closet count, container links and own code, and every loadout item and bag with its place, quantity, notes, tick and role. Items whose registration was deleted keep their snapshot and name the new gear. The contribution is deleted (with its new maker, when no other gear uses it) and leaves the admins' list; it is not listed among the caller's contributions afterwards, and its ID is unknown to everyone from then on. Replies with the approved gear and the number of registrations moved. Refusals, in this order: 404 when the contribution is not the caller's (admins included), is gear the caller added directly, is already withdrawn, or is unknown (one body for all of them); 400 when the body has no whole-number gear_id; 404 when gear_id is not approved gear (unknown, private or unapproved); 400 when gear_id is the contribution itself (only the caller's own approved contribution gets this far); 409 for the caller's own approved or merged contribution, and for a private item (send it to the catalog instead). A refused request changes nothing.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Contributions"
+                ],
+                "summary": "Replace my contribution with approved catalog gear",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "ID of the contribution",
+                        "name": "gear",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "the approved gear to use instead",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/models.ContributionReplaceInput"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/models.ContributionReplaceResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/contribution/{gear}/submit": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Makes the caller's private item or not-approved contribution a waiting contribution: its review round goes up by one and an earlier decline reason is cleared. Registrations, loadouts and the gear's maker are not changed; sending a private item is one way and cannot be undone. Anyone but the creator, admins included, gets 404, as for an unknown ID. 409 when the gear is already waiting, or is the creator's approved or merged contribution. The request body is not read.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Contributions"
+                ],
+                "summary": "Send my gear to the catalog (or send it again)",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "ID of the gear",
+                        "name": "gear",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/models.Gear"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/contribution/{gear}/update": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Changes the fields a body names on gear the caller added, while it is private, waiting or not approved: gear_name, a maker (manufacture_id the caller can see, or new_manufacture_name, a maker created with the change and visible only to the caller until an admin approves gear that uses it), gear_category_id (a sub-category; the top category is taken from it), gear_weight with gear_weight_source (\"maker\" or \"weighed\"; a changed catalog weight changes no measured weight) and gear_size_definition. An absent or null field keeps its value, so a weight cannot be removed this way. The state, the review round and the creator never change here: an edit keeps a private item private, a waiting contribution waiting and a not-approved one not approved until it is sent again. Registrations and loadouts are not touched. Anyone but the creator, admins included, gets 404, as for an unknown ID; so does the creator's own gear that is not a contribution or private item. The creator's own approved or merged contribution is 409. An unknown or hidden maker is 404 (the same body for both) and a gear_category_id that names no sub-category is 400. A maker or sub-category that differs from the stored one is newly assigned and must not be archived: an archived maker, a sub-category that is archived, or one whose top category is archived is 409 (\"an archived maker or category cannot be newly assigned\"); keeping the stored maker or sub-category is not an assignment. Order: 404, then 400, then 409 (a closed contribution first, then an archived assignment).",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Contributions"
+                ],
+                "summary": "Edit my contribution or private item",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "ID of the gear",
+                        "name": "gear",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "fields to change",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/models.ContributionUpdateInput"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/models.Gear"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
                         }
                     }
                 }
@@ -493,7 +1039,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Insert new gear with corresponding values. gear_is_container is read-only: it is ignored when sent, and the response reports the status derived from the gear's sub-category.",
+                "description": "Insert new gear with corresponding values. Requires a JWT issued with the admin audience. gear_is_container is read-only: it is ignored when sent, and the response reports the status derived from the gear's sub-category. A maker that is not approved, and a sub-category or top category that does not exist, are 400. A new gear row newly assigns its maker, sub-category and top category, so an archived maker, an archived top category, and a sub-category that is archived or whose top category is archived are 409 (\"an archived maker or category cannot be newly assigned\"), checked after the 400 rules. Nothing is created in either case.",
                 "consumes": [
                     "application/json"
                 ],
@@ -528,6 +1074,18 @@ const docTemplate = `{
                             "$ref": "#/definitions/models.Error"
                         }
                     },
+                    "403": {
+                        "description": "admin privileges required",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "an archived maker or category cannot be newly assigned",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
                     "default": {
                         "description": "",
                         "schema": {
@@ -544,7 +1102,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Get a list of gear items",
+                "description": "Get a list of gear items: approved catalog gear, and the caller's own gear that is not approved (private, waiting or not approved). Nobody else's unapproved gear is listed, admins included. gear_catalog_state is the state for the caller, and gear_state_reason is the decline reason, null unless the state is not_approved.",
                 "consumes": [
                     "application/json"
                 ],
@@ -644,7 +1202,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Get a list of gear items based on search patterns",
+                "description": "Get a list of gear items based on search patterns. Like the gear list, it covers approved catalog gear and the caller's own gear that is not approved, and never anyone else's unapproved gear, admins included. gear_catalog_state is the state for the caller, and gear_state_reason is the decline reason, null unless the state is not_approved.",
                 "consumes": [
                     "application/json"
                 ],
@@ -772,7 +1330,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Get gear spessific to ID",
+                "description": "Get gear spessific to ID. Approved catalog gear, and the caller's own gear that is not approved, can be read. Anyone else's unapproved gear, admins included, answers exactly like an unknown ID. gear_catalog_state is the state for the caller, and gear_state_reason is the decline reason, null unless the state is not_approved.",
                 "consumes": [
                     "application/json"
                 ],
@@ -815,7 +1373,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Update gear identified by ID",
+                "description": "Update gear identified by ID. Requires a JWT issued with the admin audience. Only approved gear is reachable here; any other gear (someone's contribution or private item) answers 404 like an unknown ID. A maker that is not approved, and a sub-category or top category that does not exist, are 400. A maker, sub-category or top category the body sends with a value that differs from the stored one is newly assigned: an archived maker, an archived top category, and a sub-category that is archived or whose top category is archived are 409 (\"an archived maker or category cannot be newly assigned\"), checked after the 400 rules. Sending the stored value back, or leaving the field out, is not an assignment, so renaming gear that keeps an archived entry still works.",
                 "consumes": [
                     "application/json"
                 ],
@@ -853,6 +1411,24 @@ const docTemplate = `{
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "admin privileges required",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "an archived maker or category cannot be newly assigned",
                         "schema": {
                             "$ref": "#/definitions/models.Error"
                         }
@@ -1254,7 +1830,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "List all items in a loadout owned by the caller. An empty loadout returns [].",
+                "description": "List all items in a loadout owned by the caller. An empty loadout returns []. Each item reports its gear's state and, for declined gear, the reason. An item whose registration was deleted keeps its snapshot and reports them only while it still names gear the caller may see.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1933,7 +2509,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Insert new manufacture with corresponding values",
+                "description": "Insert new manufacture with corresponding values. Requires a JWT issued with the admin audience. manufacture_is_archived is read-only: it is ignored when sent, a new maker is never archived, and only the archive route archives one.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1962,6 +2538,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/models.Manufacture"
                         }
                     },
+                    "403": {
+                        "description": "admin privileges required",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
                     "default": {
                         "description": "",
                         "schema": {
@@ -1978,7 +2560,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Get a list of manufacturers",
+                "description": "Get a list of manufacturers. Archived makers are left out (single reads still return them, with manufacture_is_archived).",
                 "consumes": [
                     "application/json"
                 ],
@@ -2048,6 +2630,64 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/v1/manufacture/{manufacture}/archive": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Archives a maker: its gear keeps it and still reports it, but it is left out of the maker list and can no longer be newly assigned to gear (409). The answer does not depend on what uses the maker. Archiving an archived maker is 200 again. A body is ignored. Nothing restores an archived maker. Requires a JWT issued with the admin audience.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Manufacture"
+                ],
+                "summary": "Archive manufacture with ID",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Unique ID of manufacture you want to archive",
+                        "name": "manufacture",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "status: success",
+                        "schema": {
+                            "$ref": "#/definitions/models.Status"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "admin privileges required",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "default": {
+                        "description": "",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/manufacture/{manufacture}/delete": {
             "delete": {
                 "security": [
@@ -2055,7 +2695,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Delete manufacture with corresponding ID value",
+                "description": "A maker is archived, never deleted: every known maker is refused with 409 and nothing changes, whether or not gear uses it. An unknown ID is 404. Requires a JWT issued with the admin audience. Use the archive route.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2065,25 +2705,37 @@ const docTemplate = `{
                 "tags": [
                     "Manufacture"
                 ],
-                "summary": "Delete manufacture with ID",
+                "summary": "Delete manufacture with ID (never deletes)",
                 "parameters": [
                     {
                         "type": "integer",
-                        "description": "Unique ID of manufacture you want to update",
+                        "description": "Unique ID of manufacture",
                         "name": "manufacture",
                         "in": "path",
                         "required": true
                     }
                 ],
                 "responses": {
-                    "200": {
-                        "description": "status: success when all goes well",
+                    "400": {
+                        "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/models.Status"
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "admin privileges required",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
                         }
                     },
                     "409": {
-                        "description": "Conflict",
+                        "description": "makers, categories and top categories cannot be deleted; archive them instead",
                         "schema": {
                             "$ref": "#/definitions/models.Error"
                         }
@@ -2147,7 +2799,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Update manufacture identified by ID",
+                "description": "Update manufacture identified by ID. Requires a JWT issued with the admin audience. Only the name changes. manufacture_is_archived is read-only: it is ignored when sent, and only the archive route sets it. An unknown ID, or a maker that is not approved, is 404.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2185,6 +2837,18 @@ const docTemplate = `{
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "admin privileges required",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
                         "schema": {
                             "$ref": "#/definitions/models.Error"
                         }
@@ -2250,7 +2914,7 @@ const docTemplate = `{
         },
         "/api/v1/public/loadout/{slug}/items": {
             "get": {
-                "description": "List items for a public loadout by slug, with gear_name. An item without a current gear row is not listed. No authentication required.",
+                "description": "List items for a public loadout by slug, with gear_name. Only items of approved catalog gear are listed. An item whose gear is private, waiting, not approved or gone is left out (it stays in the owner's own loadout), and gear_name is read from the approved gear row, so a name that was never approved is not published. No authentication required.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2308,7 +2972,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Insert new top category with corresponding values. Requires a JWT issued with the admin audience. A new top category is not a container category unless top_category_is_container is true.",
+                "description": "Insert new top category with corresponding values. Requires a JWT issued with the admin audience. A new top category is not a container category unless top_category_is_container is true. top_category_is_archived is read-only: it is ignored when sent, a new top category is never archived, and only the archive route archives one.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2365,7 +3029,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Get a list of top category items",
+                "description": "Get a list of top category items. Archived top categories are left out (single reads still return them, with top_category_is_archived).",
                 "consumes": [
                     "application/json"
                 ],
@@ -2433,6 +3097,64 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/v1/topCategory/{topCategory}/archive": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Archives a top category: gear and sub-categories keep it and still report it, but it is left out of the top category list, sub-categories under it are left out of the category list, and neither it nor a sub-category under it can be newly assigned (409). Its sub-categories are not archived themselves. The answer does not depend on what uses it. Archiving an archived top category is 200 again. A body is ignored. Nothing restores an archived top category. Requires a JWT issued with the admin audience.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Top Category"
+                ],
+                "summary": "Archive topCategory with ID",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Unique ID of topCategory you want to archive",
+                        "name": "topCategory",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "status: success",
+                        "schema": {
+                            "$ref": "#/definitions/models.Status"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "admin privileges required",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "default": {
+                        "description": "",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/topCategory/{topCategory}/delete": {
             "delete": {
                 "security": [
@@ -2440,7 +3162,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Delete topCategory with corresponding ID value",
+                "description": "A top category is archived, never deleted: every known top category is refused with 409 and nothing changes, whether or not gear or sub-categories use it. An unknown ID is 404. Requires a JWT issued with the admin audience. Use the archive route.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2450,25 +3172,37 @@ const docTemplate = `{
                 "tags": [
                     "Top Category"
                 ],
-                "summary": "Delete topCategory with ID",
+                "summary": "Delete topCategory with ID (never deletes)",
                 "parameters": [
                     {
                         "type": "integer",
-                        "description": "Unique ID of topCategory you want to update",
+                        "description": "Unique ID of topCategory",
                         "name": "topCategory",
                         "in": "path",
                         "required": true
                     }
                 ],
                 "responses": {
-                    "200": {
-                        "description": "status: success when all goes well",
+                    "400": {
+                        "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/models.Status"
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "403": {
+                        "description": "admin privileges required",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
                         }
                     },
                     "409": {
-                        "description": "Conflict",
+                        "description": "makers, categories and top categories cannot be deleted; archive them instead",
                         "schema": {
                             "$ref": "#/definitions/models.Error"
                         }
@@ -2504,7 +3238,7 @@ const docTemplate = `{
                     {
                         "type": "integer",
                         "description": "Unique ID of top category you want to get",
-                        "name": "topCategoryID",
+                        "name": "topCategory",
                         "in": "path",
                         "required": true
                     }
@@ -2532,7 +3266,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Update top category identified by ID. Requires a JWT issued with the admin audience. top_category_is_container sets the container setting; absent or null leaves it unchanged.",
+                "description": "Update top category identified by ID. Requires a JWT issued with the admin audience. top_category_is_container sets the container setting; absent or null leaves it unchanged. top_category_is_archived is read-only: it is ignored when sent, and only the archive route sets it.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2547,7 +3281,7 @@ const docTemplate = `{
                     {
                         "type": "integer",
                         "description": "Unique ID of top category you want to update",
-                        "name": "topCategoryID",
+                        "name": "topCategory",
                         "in": "path",
                         "required": true
                     },
@@ -2640,6 +3374,63 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/v1/usergear/new-gear": {
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Creates gear that is not in the catalog yet (with a new maker if needed) and one registration of it owned by the caller, both or neither. catalog_state is required: \"catalog\" adds a contribution that only the caller sees until an admin approves it (an admin's own catalog gear is approved at once), \"private\" adds a private item that only the caller sees, admins included. Give exactly one of manufacture_id (an existing maker the caller can see) and new_manufacture_name (a maker created with the gear; it is visible only to the caller until an admin approves gear that uses it). gear_category_id is a sub-category; the top category is taken from it. gear_weight (whole grams, 1 to 2147483647) is optional and needs gear_weight_source (\"maker\" or \"weighed\"); \"weighed\" also becomes the registration's measured weight. closet_count (default 1) and max_container_weight are registration fields. The request never decides the owner or the state. An unknown maker, or another user's hidden one, is 404 (the same body for both), before a field error is 400; a gear_category_id that names no sub-category is 400, with the other field errors. The new gear newly assigns its maker, sub-category and top category: an archived maker, a sub-category that is archived, or one whose top category is archived is 409 (\"an archived maker or category cannot be newly assigned\"), after the 404 and 400 checks and before anything is created. A name that looks like existing gear is not refused. The product code and own code fields of milestone E are not read yet.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "User gear"
+                ],
+                "summary": "Add new gear and put it in my closet",
+                "parameters": [
+                    {
+                        "description": "query params",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/models.NewGearInput"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "the gear and the caller's registration",
+                        "schema": {
+                            "$ref": "#/definitions/models.NewGearResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "an archived maker or category cannot be newly assigned",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/usergear/registration/{usergear}/delete": {
             "delete": {
                 "security": [
@@ -2662,7 +3453,7 @@ const docTemplate = `{
                     {
                         "type": "integer",
                         "description": "Unique ID of userGear you want to update",
-                        "name": "userGear",
+                        "name": "usergear",
                         "in": "path",
                         "required": true
                     }
@@ -2690,7 +3481,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Get user registeredgear spessific to ID",
+                "description": "Get user registeredgear spessific to ID. Only the owner can; anyone else gets 404, as for an unknown ID. It reports the gear's state for the owner (gear_catalog_state: approved, or private, waiting or not_approved for the owner's own gear; omitted for a legacy registration whose gear no longer exists) and gear_state_reason, the decline reason, null unless the state is not_approved.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2715,6 +3506,12 @@ const docTemplate = `{
                         "description": "desc",
                         "schema": {
                             "$ref": "#/definitions/models.UserGear"
+                        }
+                    },
+                    "404": {
+                        "description": "unknown registration, or one owned by someone else",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
                         }
                     }
                 }
@@ -2773,7 +3570,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Get a list a users gear",
+                "description": "Get a list a users gear. Only the caller's own registrations can be listed: another user's ID is 403. Each registration reports its gear's state for the owner (gear_catalog_state: approved, or private, waiting or not_approved for the owner's own gear; omitted for a legacy registration whose gear no longer exists) and gear_state_reason, the decline reason, null unless the state is not_approved.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2864,6 +3661,12 @@ const docTemplate = `{
                                     }
                                 }
                             ]
+                        }
+                    },
+                    "403": {
+                        "description": "another user's registrations",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
                         }
                     },
                     "default": {
@@ -3065,7 +3868,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Delete the caller's own account together with all of its registrations, container links, loadouts and loadout items, all or nothing. Other accounts are refused with 403, admins included.",
+                "description": "Delete the caller's own account together with all of its registrations, container links, loadouts and loadout items, all or nothing. The caller's unapproved catalog data goes with it: gear the caller created that is not approved (private, waiting or not approved), the caller's contribution closures, and makers the caller created that are still pending and used by no gear. Approved gear is catalog data and stays; only its creator is cleared. Other accounts are refused with 403, admins included, and so is the permanent admin's own account.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3090,6 +3893,18 @@ const docTemplate = `{
                         "description": "status: success when all goes well",
                         "schema": {
                             "$ref": "#/definitions/models.Status"
+                        }
+                    },
+                    "403": {
+                        "description": "another account, or the permanent admin",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "user not found",
+                        "schema": {
+                            "$ref": "#/definitions/models.Error"
                         }
                     },
                     "default": {
@@ -3453,6 +4268,153 @@ const docTemplate = `{
                 }
             }
         },
+        "models.ContributionDeclineInput": {
+            "type": "object",
+            "properties": {
+                "reason": {
+                    "type": "string"
+                }
+            }
+        },
+        "models.ContributionListItem": {
+            "type": "object",
+            "properties": {
+                "gear_catalog_state": {
+                    "type": "string",
+                    "enum": [
+                        "waiting",
+                        "not_approved",
+                        "approved",
+                        "merged"
+                    ]
+                },
+                "gear_id": {
+                    "type": "integer"
+                },
+                "gear_name": {
+                    "type": "string"
+                },
+                "gear_state_reason": {
+                    "type": "string"
+                },
+                "merged_into_gear_id": {
+                    "type": "integer"
+                },
+                "merged_into_gear_name": {
+                    "type": "string"
+                },
+                "state_changed_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "models.ContributionMergeInput": {
+            "type": "object",
+            "properties": {
+                "gear_id": {
+                    "type": "integer"
+                }
+            }
+        },
+        "models.ContributionMergeResult": {
+            "type": "object",
+            "properties": {
+                "merged_into": {
+                    "$ref": "#/definitions/models.Gear"
+                },
+                "registrations": {
+                    "type": "integer"
+                }
+            }
+        },
+        "models.ContributionReplaceInput": {
+            "type": "object",
+            "properties": {
+                "gear_id": {
+                    "type": "integer"
+                }
+            }
+        },
+        "models.ContributionReplaceResult": {
+            "type": "object",
+            "properties": {
+                "registrations": {
+                    "type": "integer"
+                },
+                "replaced_by": {
+                    "$ref": "#/definitions/models.Gear"
+                }
+            }
+        },
+        "models.ContributionReviewItem": {
+            "type": "object",
+            "properties": {
+                "category_name": {
+                    "type": "string"
+                },
+                "contributor_username": {
+                    "type": "string"
+                },
+                "gear_id": {
+                    "type": "integer"
+                },
+                "gear_name": {
+                    "type": "string"
+                },
+                "gear_size_definition": {
+                    "type": "string"
+                },
+                "gear_weight": {
+                    "type": "integer"
+                },
+                "gear_weight_source": {
+                    "type": "string",
+                    "enum": [
+                        "maker",
+                        "weighed"
+                    ]
+                },
+                "manufacture_is_new": {
+                    "type": "boolean"
+                },
+                "manufacture_name": {
+                    "type": "string"
+                },
+                "submitted_at": {
+                    "type": "string"
+                }
+            }
+        },
+        "models.ContributionUpdateInput": {
+            "type": "object",
+            "properties": {
+                "gear_category_id": {
+                    "type": "integer"
+                },
+                "gear_name": {
+                    "type": "string"
+                },
+                "gear_size_definition": {
+                    "type": "string"
+                },
+                "gear_weight": {
+                    "type": "integer"
+                },
+                "gear_weight_source": {
+                    "type": "string",
+                    "enum": [
+                        "maker",
+                        "weighed"
+                    ]
+                },
+                "manufacture_id": {
+                    "type": "integer"
+                },
+                "new_manufacture_name": {
+                    "type": "string"
+                }
+            }
+        },
         "models.Error": {
             "type": "object",
             "properties": {
@@ -3472,6 +4434,16 @@ const docTemplate = `{
                 },
                 "category_top_category_id": {
                     "type": "integer"
+                },
+                "gear_catalog_state": {
+                    "description": "The gear's state for the caller; see Gear.",
+                    "type": "string",
+                    "enum": [
+                        "approved",
+                        "private",
+                        "waiting",
+                        "not_approved"
+                    ]
                 },
                 "gear_category_id": {
                     "type": "integer"
@@ -3496,6 +4468,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "gear_size_definition": {
+                    "type": "string"
+                },
+                "gear_state_reason": {
                     "type": "string"
                 },
                 "gear_status": {
@@ -3530,6 +4505,16 @@ const docTemplate = `{
         "models.Gear": {
             "type": "object",
             "properties": {
+                "gear_catalog_state": {
+                    "description": "GearCatalogState is the gear's state for the caller (ARS-001 section 3):\n\"approved\" for catalog gear, or \"private\", \"waiting\" or \"not_approved\"\nfor the caller's own gear. GearStateReason is the decline reason, null\nunless the state is \"not_approved\".",
+                    "type": "string",
+                    "enum": [
+                        "approved",
+                        "private",
+                        "waiting",
+                        "not_approved"
+                    ]
+                },
                 "gear_category_id": {
                     "type": "integer"
                 },
@@ -3553,6 +4538,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "gear_size_definition": {
+                    "type": "string"
+                },
+                "gear_state_reason": {
                     "type": "string"
                 },
                 "gear_status": {
@@ -3583,6 +4571,11 @@ const docTemplate = `{
                 "category_id": {
                     "type": "integer"
                 },
+                "category_is_archived": {
+                    "description": "The archive fields are read-only (ADR-005 D-8): the sub-category's own\nflag and its top category's. A sub-category whose top category is\narchived cannot be newly assigned either.",
+                    "type": "boolean",
+                    "readOnly": true
+                },
                 "category_is_container": {
                     "type": "boolean",
                     "readOnly": true
@@ -3592,6 +4585,10 @@ const docTemplate = `{
                 },
                 "category_top_category_id": {
                     "type": "integer"
+                },
+                "top_category_is_archived": {
+                    "type": "boolean",
+                    "readOnly": true
                 }
             }
         },
@@ -3631,6 +4628,11 @@ const docTemplate = `{
                 "category_id": {
                     "type": "integer"
                 },
+                "category_is_archived": {
+                    "description": "Always false on a list, which leaves archived entries out (ADR-005 D-8).",
+                    "type": "boolean",
+                    "readOnly": true
+                },
                 "category_is_container": {
                     "type": "boolean",
                     "readOnly": true
@@ -3646,6 +4648,10 @@ const docTemplate = `{
                 },
                 "top_category_id": {
                     "type": "integer"
+                },
+                "top_category_is_archived": {
+                    "type": "boolean",
+                    "readOnly": true
                 },
                 "top_category_is_container": {
                     "type": "boolean",
@@ -3706,6 +4712,15 @@ const docTemplate = `{
                 "category_top_category_id": {
                     "type": "integer"
                 },
+                "gear_catalog_state": {
+                    "type": "string",
+                    "enum": [
+                        "approved",
+                        "private",
+                        "waiting",
+                        "not_approved"
+                    ]
+                },
                 "gear_category_id": {
                     "type": "integer"
                 },
@@ -3723,6 +4738,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "gear_size_definition": {
+                    "type": "string"
+                },
+                "gear_state_reason": {
                     "type": "string"
                 },
                 "gear_top_category_id": {
@@ -3756,6 +4774,11 @@ const docTemplate = `{
                 },
                 "top_category_id": {
                     "type": "integer"
+                },
+                "top_category_is_archived": {
+                    "description": "TopCategoryIsArchived is read-only: no body field sets or clears it; the\narchive route does (ADR-005 D-8).",
+                    "type": "boolean",
+                    "readOnly": true
                 },
                 "top_category_is_container": {
                     "description": "TopCategoryIsContainer is the top category's container setting (BR-021).\nAbsent or null on create means false; absent or null on update means\nunchanged.",
@@ -3931,12 +4954,25 @@ const docTemplate = `{
                 "detached_reason": {
                     "type": "string"
                 },
+                "gear_catalog_state": {
+                    "description": "The gear's state for the owner (ARS-001 section 3), read live. It is\nnull for an item whose registration was deleted when the gear it names\nno longer exists or is not the owner's to see (a historical snapshot);\nan item that still names the owner's visible gear reports it.\nGearStateReason is the decline reason, null unless the state is\n\"not_approved\".",
+                    "type": "string",
+                    "enum": [
+                        "approved",
+                        "private",
+                        "waiting",
+                        "not_approved"
+                    ]
+                },
                 "gear_id": {
                     "description": "GearID is read-only: the registration's gear, else the detached gear. It\nis null only for a deleted registration whose gear was already missing.",
                     "type": "integer"
                 },
                 "gear_name": {
                     "description": "Names are read live from the current gear, except for an item whose\nregistration was deleted: its gear_name is the snapshot and the other\nnames are null.",
+                    "type": "string"
+                },
+                "gear_state_reason": {
                     "type": "string"
                 },
                 "loadout_id": {
@@ -4124,6 +5160,16 @@ const docTemplate = `{
                 "closed": {
                     "type": "boolean"
                 },
+                "gear_catalog_state": {
+                    "description": "The bag gear's state for the owner (ARS-001 section 3), and the decline\nreason when it is \"not_approved\"; both null for Worn and Last minute.",
+                    "type": "string",
+                    "enum": [
+                        "approved",
+                        "private",
+                        "waiting",
+                        "not_approved"
+                    ]
+                },
                 "gear_id": {
                     "type": "integer"
                 },
@@ -4131,6 +5177,9 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "gear_name": {
+                    "type": "string"
+                },
+                "gear_state_reason": {
                     "type": "string"
                 },
                 "loadout_id": {
@@ -4295,8 +5344,67 @@ const docTemplate = `{
                 "manufacture_id": {
                     "type": "integer"
                 },
+                "manufacture_is_archived": {
+                    "description": "ManufactureIsArchived is read-only: an archived maker keeps its gear but\ncannot be newly assigned and is left out of the list. No body field sets\nor clears it; the archive route does (ADR-005 D-8).",
+                    "type": "boolean",
+                    "readOnly": true
+                },
                 "manufacture_name": {
                     "type": "string"
+                }
+            }
+        },
+        "models.NewGearInput": {
+            "type": "object",
+            "properties": {
+                "catalog_state": {
+                    "type": "string",
+                    "enum": [
+                        "catalog",
+                        "private"
+                    ]
+                },
+                "closet_count": {
+                    "type": "integer"
+                },
+                "gear_category_id": {
+                    "type": "integer"
+                },
+                "gear_name": {
+                    "type": "string"
+                },
+                "gear_size_definition": {
+                    "type": "string"
+                },
+                "gear_weight": {
+                    "type": "integer"
+                },
+                "gear_weight_source": {
+                    "type": "string",
+                    "enum": [
+                        "maker",
+                        "weighed"
+                    ]
+                },
+                "manufacture_id": {
+                    "type": "integer"
+                },
+                "max_container_weight": {
+                    "type": "integer"
+                },
+                "new_manufacture_name": {
+                    "type": "string"
+                }
+            }
+        },
+        "models.NewGearResult": {
+            "type": "object",
+            "properties": {
+                "gear": {
+                    "$ref": "#/definitions/models.Gear"
+                },
+                "registration": {
+                    "$ref": "#/definitions/models.UserGear"
                 }
             }
         },
@@ -4384,6 +5492,16 @@ const docTemplate = `{
                 "container_registration_id": {
                     "type": "integer"
                 },
+                "gear_catalog_state": {
+                    "description": "The gear's state for its owner (ARS-001 section 3): \"approved\", or\n\"private\", \"waiting\" or \"not_approved\" for the owner's own gear. A legacy\nregistration whose gear row no longer exists (the registration is kept,\nand has no gear to have a state) leaves the field out of the response:\nomitted, never \"\" or null, so the response validates against the four\nvalues in a strict OpenAPI 2 client, which has no null (gear_id is then\n0 and the gear fields are empty). GearStateReason is the decline reason,\nnull unless \"not_approved\".",
+                    "type": "string",
+                    "enum": [
+                        "approved",
+                        "private",
+                        "waiting",
+                        "not_approved"
+                    ]
+                },
                 "gear_category_id": {
                     "type": "integer"
                 },
@@ -4404,6 +5522,9 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "gear_name": {
+                    "type": "string"
+                },
+                "gear_state_reason": {
                     "type": "string"
                 },
                 "gear_status": {

@@ -157,6 +157,14 @@ type LoadoutItem struct {
 	MeasuredWeight       *int64  `json:"measured_weight"`
 	MeasuredWeightSource *string `json:"measured_weight_source"`
 	ClosetCount          *int64  `json:"closet_count"`
+	// The gear's state for the owner (ARS-001 section 3), read live. It is
+	// null for an item whose registration was deleted when the gear it names
+	// no longer exists or is not the owner's to see (a historical snapshot);
+	// an item that still names the owner's visible gear reports it.
+	// GearStateReason is the decline reason, null unless the state is
+	// "not_approved".
+	GearCatalogState *string `json:"gear_catalog_state" enums:"approved,private,waiting,not_approved"`
+	GearStateReason  *string `json:"gear_state_reason"`
 	// Consumable is this item's role in this loadout (food, water or fuel,
 	// BR-027). It belongs to the item, not to its registration.
 	Consumable bool `json:"consumable" db:"consumable"`

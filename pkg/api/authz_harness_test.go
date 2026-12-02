@@ -98,6 +98,10 @@ type authzEnv struct {
 	Auth   *models.Auth
 	Logs   *observer.ObservedLogs // everything the handlers logged
 
+	// Evidence is the in-flight erasure evidence registry of this router, the
+	// one the deleting handlers capture into (ADR-005 D-7).
+	Evidence *erasureEvidenceRegistry
+
 	// google is what the injected Google validator returns (nil: the token is
 	// invalid). Set it with GoogleSignIn.
 	google *GoogleIdentity
@@ -108,6 +112,15 @@ func newAuthzEnv(t *testing.T) *authzEnv {
 }
 
 func newAuthzEnvWithAuth(t *testing.T, auth *models.Auth) *authzEnv {
+	return newAuthzEnvPrepared(t, auth, func(db *sql.DB) {
+		runMigrate(t, db)
+		seedCatalogBase(t, db)
+	})
+}
+
+// newAuthzEnvPrepared builds the environment on a database that prepare brings
+// to the state the test needs, for example an upgrade of seeded legacy data.
+func newAuthzEnvPrepared(t *testing.T, auth *models.Auth, prepare func(db *sql.DB)) *authzEnv {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
@@ -118,14 +131,14 @@ func newAuthzEnvWithAuth(t *testing.T, auth *models.Auth) *authzEnv {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { db.Close() })
-	runMigrate(t, db)
-	seedCatalogBase(t, db)
+	prepare(db)
 
 	core, logs := observer.New(zapcore.DebugLevel)
 	logger := zap.New(core).Sugar()
 	router := gin.New()
 	router.Use(gin.Recovery()) // a handler panic is a 500, as in production
-	env := &authzEnv{T: t, DB: db, Router: router, Auth: auth, Logs: logs}
+	env := &authzEnv{T: t, DB: db, Router: router, Auth: auth, Logs: logs, Evidence: newErasureEvidenceRegistry()}
+	router.Use(erasureEvidenceMiddlewareFor(env.Evidence))
 	router.Use(func(c *gin.Context) {
 		c.Set("db", db)
 		c.Set("logger", logger)
@@ -152,6 +165,7 @@ func newAuthzEnvWithAuth(t *testing.T, auth *models.Auth) *authzEnv {
 	RegisterLoadoutRoutes(v1.Group("/loadout"))
 	RegisterPublicLoadoutRoutes(router.Group("/api/v1/public"))
 	RegisterUserGearRoutes(v1.Group("/usergear"))
+	RegisterContributionRoutes(v1.Group("/contribution"))
 	RegisterContainerRoutes(v1.Group("/container"))
 
 	env.V1 = v1

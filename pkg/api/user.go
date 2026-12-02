@@ -688,7 +688,7 @@ func ClearUserEmailEdited(c *gin.Context) {
 // DeleteUser delets user from database
 //
 //	@Summary		Delete user with ID
-//	@Description	Delete the caller's own account together with all of its registrations, container links, loadouts and loadout items, all or nothing. Other accounts are refused with 403, admins included.
+//	@Description	Delete the caller's own account together with all of its registrations, container links, loadouts and loadout items, all or nothing. The caller's unapproved catalog data goes with it: gear the caller created that is not approved (private, waiting or not approved), the caller's contribution closures, and makers the caller created that are still pending and used by no gear. Approved gear is catalog data and stays; only its creator is cleared. Other accounts are refused with 403, admins included, and so is the permanent admin's own account.
 //	@Security		BearerAuth
 //	@Tags			User
 //	@Accept			json
@@ -696,12 +696,15 @@ func ClearUserEmailEdited(c *gin.Context) {
 //	@Param			user	path		int				true	"Unique ID of user you want to update"
 //	@Success		200		{object}	models.Status	"status: success when all goes well"
 //	@Failure		default	{object}	models.Error
+//	@Failure		403		{object}	models.Error	"another account, or the permanent admin"
+//	@Failure		404		{object}	models.Error	"user not found"
 //	@Router			/api/v1/users/{user}/delete [delete]
 func DeleteUser(c *gin.Context) {
 	c.Header("Content-Type", "application/json")
 
 	log := c.MustGet("logger").(*zap.SugaredLogger)
 	db := c.MustGet("db").(*sql.DB)
+	evidence := erasureRegistryOf(c)
 
 	targetID, ok := parseUserID(c, log)
 	if !ok {
@@ -742,15 +745,37 @@ func DeleteUser(c *gin.Context) {
 		return
 	}
 
+	// Before the first write, the committed state of the gear and closures that
+	// the steps below delete is captured for the review decisions in flight
+	// (ADR-005 D-7, ARS-001 section 4, "In-flight erasure evidence"). Everything
+	// above only read, so this reads exactly the last committed state; a
+	// failure here rolls back with nothing written.
+	if err := evidence.captureAccountDeletion(ctx, tx, targetID); err != nil {
+		internalError(c, log, err)
+		return
+	}
+
 	// Dependent rows are removed explicitly, children before parents: with
 	// foreign keys enforced, the registrations and loadouts of the user would
 	// otherwise block the final delete.
+	//
+	// The last three steps are the user's unapproved catalog data (BR-009 AC-8,
+	// ADR-005 D-6): contribution closures, gear in any state but approved, then
+	// the pending makers that no gear uses any more. Approved gear is catalog
+	// data and stays: its creator is cleared by ON DELETE SET NULL when the user
+	// row goes, and its review round is kept. A hidden row this list misses is
+	// not published: the CHECKs of migration 000013 refuse a hidden row without
+	// a creator, so the final delete fails and the transaction rolls back.
 	const ownedRegistrations = `SELECT userGearRegistrationId FROM user_gear_registrations WHERE userId = ?`
 	steps := []struct{ name, query string }{
 		{"container links", `DELETE FROM user_container_registration WHERE userContainerId IN (` + ownedRegistrations + `) OR userGearRegistrationId IN (` + ownedRegistrations + `)`},
 		{"loadout items", `DELETE FROM loadout_items WHERE loadoutId IN (SELECT loadoutId FROM loadouts WHERE userId = ?)`},
 		{"loadouts", `DELETE FROM loadouts WHERE userId = ?`},
 		{"gear registrations", `DELETE FROM user_gear_registrations WHERE userId = ?`},
+		{"contribution closures", `DELETE FROM gear_contribution_closures WHERE contributorUserId = ?`},
+		{"unapproved gear", `DELETE FROM gear WHERE gearCreatorUserId = ? AND gearCatalogState <> 'approved'`},
+		{"unused pending makers", `DELETE FROM manufacture WHERE manufactureCreatorUserId = ? AND manufactureState = 'pending'
+			AND NOT EXISTS (SELECT 1 FROM gear g WHERE g.gearManufactureId = manufacture.manufactureId)`},
 	}
 	for _, step := range steps {
 		args := []any{targetID}

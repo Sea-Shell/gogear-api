@@ -1,6 +1,7 @@
 package endpoints
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,10 @@ import (
 // category_container_setting, migration 000009, ADR-001 D-3) to a query on
 // gear_category. The trailing space lets GenericGet append its WHERE clause.
 const categoryCapabilityJoin = ` LEFT JOIN category_container_setting ON category_container_setting.categoryId = gear_category.categoryId `
+
+// categoryReadJoins are the joins of a single read of a sub-category: the
+// container settings and its top category's archive flag (ADR-005 D-8).
+const categoryReadJoins = categoryCapabilityJoin + `LEFT JOIN gear_top_category ON gear_top_category.topCategoryId = gear_category.categoryTopCategoryId `
 
 var errInvalidCategoryContainer = errors.New(`category_container must be "container", "not_container" or "inherit"`)
 
@@ -76,7 +81,7 @@ func GetCategory(c *gin.Context) {
 		return
 	}
 
-	results, err := utils.GenericGet[models.GearCategory]("gear_category", urlParameter, []string{categoryCapabilityJoin}, db)
+	results, err := utils.GenericGet[models.GearCategory]("gear_category", urlParameter, []string{categoryReadJoins}, db)
 	if err != nil {
 		log.Errorf("Unable to get %s with id: %s. Error: %#v", function, urlParameter, err)
 		c.IndentedJSON(http.StatusBadRequest, models.Error{Error: err.Error()})
@@ -88,7 +93,7 @@ func GetCategory(c *gin.Context) {
 }
 
 // @Summary		List categories
-// @Description	Get a list of category items, each with its explicit (category_container) and effective (category_is_container) container setting and its top category's (top_category_is_container).
+// @Description	Get a list of category items; archived sub-categories and sub-categories of an archived top category are left out (single reads still return them, with category_is_archived and top_category_is_archived). Each with its explicit (category_container) and effective (category_is_container) container setting and its top category's (top_category_is_container).
 // @Security		BearerAuth
 // @Tags			Category
 // @Accept			json
@@ -162,24 +167,18 @@ func ListCategory(c *gin.Context) {
 		args = append(args, category)
 	}
 
-	whereClause := ""
+	// A sub-category that is archived, or whose top category is archived,
+	// cannot be chosen and is never offered (ADR-005 D-8). The count and the
+	// page share this filter, so the join is part of both.
+	whereClause := " WHERE gear_category.categoryArchived = 0 AND gear_top_category.topCategoryArchived = 0"
 	if len(conditions) > 0 {
-		whereClause = " WHERE " + strings.Join(conditions, " OR ")
+		whereClause += " AND (" + strings.Join(conditions, " OR ") + ")"
 	}
 
-	baseCountQuery := "SELECT COUNT(*) FROM gear_category"
+	baseCountQuery := "SELECT COUNT(*) FROM gear_category LEFT JOIN gear_top_category ON gear_category.categoryTopCategoryId = gear_top_category.topCategoryId"
 	countQuery := baseCountQuery + whereClause
 
-	var totalCount int
-	err = db.QueryRow(countQuery, args...).Scan(&totalCount)
-	if err != nil {
-		log.Errorf("Error getting GearCount database: %#v", err)
-		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-		return
-	}
-
 	start := strconv.Itoa((pageInt - 1) * limitInt)
-	totalPages := int(math.Ceil(float64(totalCount) / float64(limitInt)))
 
 	startInt, err := strconv.Atoi(start)
 	if err != nil {
@@ -201,14 +200,6 @@ func ListCategory(c *gin.Context) {
 
 	log.Debugf("Query: %s", query)
 
-	rows, err := db.Query(query, args...)
-	if err != nil {
-		log.Errorf("Query error: %#v", err.Error())
-		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-		return
-	}
-	defer rows.Close()
-
 	dest, err := utils.GetScanFields(paramCategory)
 	if err != nil {
 		log.Errorf("Error getting destination arguments: %#v", err)
@@ -216,33 +207,40 @@ func ListCategory(c *gin.Context) {
 		return
 	}
 
+	// The count and the page are read from one snapshot, so an archive that
+	// commits between them (of the sub-category or of its top category, both of
+	// which the filter reads) cannot give a response whose total belongs to
+	// one state and whose page to another (ADR-005 D-8, OC-002 G-4).
+	ctx := c.Request.Context()
+	var totalCount int
 	var gearCategoryList []models.GearCategoryListItem
-
-	for rows.Next() {
-		err = rows.Scan(dest...)
+	err = readSnapshot(ctx, db, func(q sqlRunner) error {
+		if err := q.QueryRowContext(ctx, countQuery, args...).Scan(&totalCount); err != nil {
+			return err
+		}
+		rows, err := q.QueryContext(ctx, query, args...)
 		if err != nil {
-			if err == sql.ErrNoRows {
-				log.Errorf("No gear found")
-				c.IndentedJSON(http.StatusNotFound, models.Error{Error: "No results"})
-				return
+			return err
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			if err := rows.Scan(dest...); err != nil {
+				return err
 			}
-			log.Errorf("Scan error: %#v", err)
-			c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
-			return
+			for i := 0; i < reflect.TypeOf(paramCategory).NumField(); i++ {
+				reflect.ValueOf(&paramCategory).Elem().Field(i).Set(reflect.ValueOf(dest[i]).Elem())
+			}
+			gearCategoryList = append(gearCategoryList, paramCategory)
 		}
-
-		for i := 0; i < reflect.TypeOf(paramCategory).NumField(); i++ {
-			reflect.ValueOf(&paramCategory).Elem().Field(i).Set(reflect.ValueOf(dest[i]).Elem())
-		}
-
-		gearCategoryList = append(gearCategoryList, paramCategory)
-	}
-
-	if err := rows.Err(); err != nil {
-		log.Errorf("Row iteration error: %#v", err)
+		return rows.Err()
+	})
+	if err != nil {
+		log.Errorf("Error reading category list: %#v", err)
 		c.IndentedJSON(http.StatusInternalServerError, models.Error{Error: err.Error()})
 		return
 	}
+	totalPages := int(math.Ceil(float64(totalCount) / float64(limitInt)))
 
 	payload := models.ResponsePayload{
 		TotalItemCount: totalCount,
@@ -276,17 +274,19 @@ func ListCategory(c *gin.Context) {
 }
 
 // @Summary		Update category with ID
-// @Description	Update category identified by ID. Requires a JWT issued with the admin audience. category_container sets the container setting: "container" or "not_container" sets it, "inherit" removes it so the top category's setting applies; absent or null leaves it unchanged; any other value is 400. category_is_container is read-only and ignored.
+// @Description	Update category identified by ID. Requires a JWT issued with the admin audience. category_container sets the container setting: "container" or "not_container" sets it, "inherit" removes it so the top category's setting applies; absent or null leaves it unchanged; any other value is 400. category_is_container is read-only and ignored. category_is_archived and top_category_is_archived are read-only too: they are ignored when sent, and only the archive route sets them. A category_top_category_id that names no top category is 400. Moving the sub-category under a top category that differs from the stored one newly assigns it: an archived top category is 409 ("an archived maker or category cannot be newly assigned"), after the 400 checks. Sending the stored top category back is not an assignment, and an archived sub-category can still be renamed.
 // @Security		BearerAuth
 // @Tags			Category
 // @Accept			json
 // @Produce		json
-// @Param			categoryID	path		int					true	"Unique ID of category you want to update"
+// @Param			category	path		int					true	"Unique ID of category you want to update"
 // @Param			request		body		models.GearCategoryInput	true	"Request body"
 // @Success		200			{object}	models.Status		"status: success when all goes well"
 // @Failure		default		{object}	models.Error
 // @Failure		400		{object}	models.Error
 // @Failure		403		{object}	models.Error	"admin privileges required"
+// @Failure		404		{object}	models.Error
+// @Failure		409		{object}	models.Error	"an archived maker or category cannot be newly assigned"
 // @Router			/api/v1/category/{category}/update [post]
 func UpdateCategory(c *gin.Context) {
 	c.Header("Content-Type", "application/json")
@@ -310,6 +310,26 @@ func UpdateCategory(c *gin.Context) {
 		return
 	}
 	u := catalogUpdate{table: "gear_category", idColumn: "categoryId"}
+	if body.TopCategoryID != nil {
+		// Moving a sub-category under a top category is a new assignment of
+		// that top category when the value changes (ADR-005 D-8).
+		topID := *body.TopCategoryID
+		u.assignable = func(ctx context.Context, q sqlRunner) error {
+			var stored int64
+			err := q.QueryRowContext(ctx, `SELECT categoryTopCategoryId FROM gear_category WHERE categoryId = ?`, id).Scan(&stored)
+			if isNoRows(err) {
+				return errCatalogNotFound // deleted since the target check
+			}
+			if err != nil {
+				return fmt.Errorf("read stored top category: %w", err)
+			}
+			assigned := catalogReferences{topCategory: &topID}
+			if err := requireExistingTaxonomy(ctx, q, assigned); err != nil {
+				return err
+			}
+			return refuseArchivedAssignment(ctx, q, assigned.changedFrom(&catalogReferences{topCategory: &stored}))
+		}
+	}
 	if hasContainer {
 		u.add("categoryIsContainer", container)
 	}
@@ -323,7 +343,7 @@ func UpdateCategory(c *gin.Context) {
 }
 
 // @Summary		Insert new category
-// @Description	Insert new category with corresponding values. Requires a JWT issued with the admin audience. Without category_container (or with null or "inherit") the new sub-category has no explicit container setting and follows its top category.
+// @Description	Insert new category with corresponding values. Requires a JWT issued with the admin audience. Without category_container (or with null or "inherit") the new sub-category has no explicit container setting and follows its top category. A category_top_category_id that names no top category is 400. A new sub-category newly assigns its top category, so an archived top category is 409 ("an archived maker or category cannot be newly assigned"), after the 400 checks. category_is_archived and top_category_is_archived are read-only and ignored when sent: a new sub-category is never archived, and only the archive route archives one.
 // @Security		BearerAuth
 // @Tags			Category
 // @Accept			json
@@ -333,6 +353,7 @@ func UpdateCategory(c *gin.Context) {
 // @Failure		default	{object}	models.Error
 // @Failure		400		{object}	models.Error
 // @Failure		403		{object}	models.Error	"admin privileges required"
+// @Failure		409		{object}	models.Error	"an archived maker or category cannot be newly assigned"
 // @Router			/api/v1/category/insert [put]
 func InsertCategory(c *gin.Context) {
 	c.Header("Content-Type", "application/json")
@@ -362,6 +383,18 @@ func InsertCategory(c *gin.Context) {
 		return
 	}
 
+	// The top category must exist (400), and must not be archived (409): a
+	// new sub-category newly assigns its top category (ADR-005 D-8).
+	assigned := catalogReferences{topCategory: &body.TopCategoryID}
+	if err := requireExistingTaxonomy(c.Request.Context(), db, assigned); err != nil {
+		respondCatalogRefusal(c, err)
+		return
+	}
+	if err := refuseArchivedAssignment(c.Request.Context(), db, assigned); err != nil {
+		respondCatalogRefusal(c, err)
+		return
+	}
+
 	res, err := db.Exec(`INSERT INTO gear_category (categoryTopCategoryId, categoryName, categoryIsContainer) VALUES (?, ?, ?)`,
 		body.TopCategoryID, body.Name, container)
 	if err != nil {
@@ -373,7 +406,7 @@ func InsertCategory(c *gin.Context) {
 		catalogInsertFailed(c, log, err)
 		return
 	}
-	createdObject, err := utils.GenericGet[models.GearCategory]("gear_category", int(id), []string{categoryCapabilityJoin}, db)
+	createdObject, err := utils.GenericGet[models.GearCategory]("gear_category", int(id), []string{categoryReadJoins}, db)
 	if err != nil {
 		catalogInsertFailed(c, log, err)
 		return
@@ -382,18 +415,35 @@ func InsertCategory(c *gin.Context) {
 	c.JSON(http.StatusOK, createdObject)
 }
 
-// @Summary		Delete category with ID
-// @Description	Delete category with corresponding ID value. Requires a JWT issued with the admin audience.
+// @Summary		Delete category with ID (never deletes)
+// @Description	A sub-category is archived, never deleted: every known sub-category is refused with 409 and nothing changes, whether or not gear uses it. An unknown ID is 404. Requires a JWT issued with the admin audience. Use the archive route.
 // @Security		BearerAuth
 // @Tags			Category
 // @Accept			json
 // @Produce		json
-// @Param			category	path		int				true	"Unique ID of category you want to update"
-// @Success		200			{object}	models.Status	"status: success when all goes well"
-// @Failure		default		{object}	models.Error
-// @Failure		409		{object}	models.Error
+// @Param			category	path		int	true	"Unique ID of category"
+// @Failure		400		{object}	models.Error
+// @Failure		403		{object}	models.Error	"admin privileges required"
+// @Failure		404		{object}	models.Error
+// @Failure		409		{object}	models.Error	"makers, categories and top categories cannot be deleted; archive them instead"
+// @Failure		default	{object}	models.Error
 // @Router			/api/v1/category/{category}/delete [delete]
 func DeleteCategory(c *gin.Context) {
-	c.Header("Content-Type", "application/json")
-	deleteCatalogRow(c, "gear_category", "categoryId", "categoryName", "category", "Category")
+	deleteRefusedHandler(archivableCategory)(c)
+}
+
+// @Summary		Archive category with ID
+// @Description	Archives a sub-category: gear keeps it and still reports it, but it is left out of the category list and can no longer be newly assigned to gear (409). The answer does not depend on what uses it. Archiving an archived sub-category is 200 again. A body is ignored. Nothing restores an archived sub-category. Requires a JWT issued with the admin audience.
+// @Security		BearerAuth
+// @Tags			Category
+// @Produce		json
+// @Param			category	path		int	true	"Unique ID of category you want to archive"
+// @Success		200		{object}	models.Status	"status: success"
+// @Failure		400		{object}	models.Error
+// @Failure		403		{object}	models.Error	"admin privileges required"
+// @Failure		404		{object}	models.Error
+// @Failure		default	{object}	models.Error
+// @Router			/api/v1/category/{category}/archive [post]
+func ArchiveCategory(c *gin.Context) {
+	archiveHandler(archivableCategory)(c)
 }

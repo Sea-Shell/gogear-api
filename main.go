@@ -276,6 +276,8 @@ func newRouter(config *models.Config, db *sql.DB, log *zap.SugaredLogger) *gin.E
 	})
 
 	router.Use(databaseMiddleware(db))
+	// One registry of in-flight review evidence per router (ADR-005 D-7).
+	router.Use(endpoints.ErasureEvidenceMiddleware())
 	googleConf = &oauth2.Config{
 		ClientID:     config.Auth.GoogleClientID,
 		ClientSecret: config.Auth.GoogleClientSecret,
@@ -325,6 +327,9 @@ func newRouter(config *models.Config, db *sql.DB, log *zap.SugaredLogger) *gin.E
 
 	// User Gear endpoints
 	endpoints.RegisterUserGearRoutes(userGearGroup)
+
+	// Contributor endpoints (list, edit, send; the caller's own gear only)
+	endpoints.RegisterContributionRoutes(v1.Group("/contribution"))
 
 	// Container endpoints
 	endpoints.RegisterContainerRoutes(containerGroup)

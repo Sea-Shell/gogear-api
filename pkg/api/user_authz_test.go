@@ -188,7 +188,7 @@ func TestUpdateUser_CannotSetAdminStatus(t *testing.T) {
 	}
 	decodeJSON(t, w, &r)
 	c := env.SeedCategory("hiking")
-	expectStatus(t, env.Do(http.MethodDelete, fmt.Sprintf("/api/v1/category/%d/delete", c), r.AccessToken, nil), http.StatusForbidden)
+	expectStatus(t, env.Do(http.MethodPost, fmt.Sprintf("/api/v1/category/%d/archive", c), r.AccessToken, nil), http.StatusForbidden)
 }
 
 func TestUpdateUser_AdminCannotChangeAdminStatusThroughProfileUpdate(t *testing.T) {
@@ -314,7 +314,7 @@ func TestSetUserAdmin_AdminOnly(t *testing.T) {
 		AccessToken string `json:"access_token"`
 	}
 	decodeJSON(t, w, &r)
-	expectStatus(t, env.Do(http.MethodDelete, fmt.Sprintf("/api/v1/category/%d/delete", cat), r.AccessToken, nil), http.StatusOK)
+	expectStatus(t, env.Do(http.MethodPost, fmt.Sprintf("/api/v1/category/%d/archive", cat), r.AccessToken, nil), http.StatusOK)
 
 	// admin revokes
 	expectStatus(t, env.Do(http.MethodPost, userPath(b, "admin"), env.Token(c, true), map[string]any{"user_is_admin": false}), http.StatusOK)

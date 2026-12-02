@@ -56,6 +56,25 @@ func RegisterUserGearRoutes(g *gin.RouterGroup) {
 	g.POST("/registration/:usergear/update", UpdateUserGear)
 	g.DELETE("/registration/:usergear/delete", DeleteUserGearRegistration)
 	g.PUT("/insert", InsertUserGear)
+	g.PUT("/new-gear", InsertNewGear)
+}
+
+// RegisterContributionRoutes wires the contributor endpoints onto the given
+// group (normally /api/v1/contribution, behind the JWT middleware): any
+// authenticated user, but each route reaches only the caller's own gear. The
+// admins' review routes are under /review and go through RequireAdmin, which
+// answers 403 before any review handler runs (BR-033 AC-1).
+func RegisterContributionRoutes(g *gin.RouterGroup) {
+	g.GET("/list", ListContributions)
+	g.POST("/:gear/update", UpdateContribution)
+	g.POST("/:gear/submit", SubmitContribution)
+	g.POST("/:gear/replace", ReplaceContribution)
+
+	review := g.Group("/review", RequireAdmin())
+	review.GET("/list", ListContributionReview)
+	review.POST("/:gear/approve", ApproveContribution)
+	review.POST("/:gear/merge", MergeContribution)
+	review.POST("/:gear/decline", DeclineContribution)
 }
 
 // RegisterContainerRoutes wires the container link endpoints onto the given

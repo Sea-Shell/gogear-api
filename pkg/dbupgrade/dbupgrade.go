@@ -185,7 +185,7 @@ func (r *runner) run(ctx context.Context) (db *sql.DB, hold bool, err error) {
 	// 8.
 	pending := state.pending(latest)
 	if r.cfg.RestoreRequest != "" && pending {
-		r.say(levelInfo, "restore mode schema=%s latest=%d; not migrating and not serving. Deploy the release that matches schema %s (app=<version> of the backup), or remove GOGEAR_RESTORE_BACKUP to migrate again", state.label(), latest, state.label())
+		r.say(levelInfo, "restore mode schema=%s latest=%d; not migrating and not serving. Deploy the older release whose newest migration is %s, not the release named by app=<version> in the backup name (that release made the backup), or remove GOGEAR_RESTORE_BACKUP to migrate again", state.label(), latest, state.label())
 		return nil, true, nil
 	}
 

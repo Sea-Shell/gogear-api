@@ -47,7 +47,7 @@ const ownedContainerExists = `EXISTS (SELECT 1 FROM user_gear_registrations WHER
 // ListUserGearInContainer list all gear items registered to a user inside a container
 //
 //	@Summary		List all items inside a container
-//	@Description	List all items inside a container registered to a user
+//	@Description	List all items inside a container registered to a user. Each item is a registration, reported as in the registration list: gear_catalog_state is the gear's state for the owner, omitted for a legacy registration whose gear no longer exists.
 //	@Security		BearerAuth
 //	@Tags			User container
 //	@Accept			json
@@ -55,7 +55,7 @@ const ownedContainerExists = `EXISTS (SELECT 1 FROM user_gear_registrations WHER
 //	@Param			page		query		int	false	"Page number"				default(1)
 //	@Param			limit		query		int	false	"Number of items per page"	default(30)
 //	@Param			container	path		int	true	"Unique ID of userGear you want to update"
-//	@Success		200			{object}	models.ResponsePayload{items=[]models.FullGear}
+//	@Success		200			{object}	models.ResponsePayload{items=[]models.UserGear}
 //	@Router			/api/v1/container/{container}/list [get]
 func ListUserGearInContainer(c *gin.Context) {
 	log := c.MustGet("logger").(*zap.SugaredLogger)

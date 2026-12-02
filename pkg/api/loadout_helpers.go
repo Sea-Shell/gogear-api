@@ -160,10 +160,22 @@ func LoadoutListByUser(db *sql.DB, userID int64) (*[]models.Loadout, error) {
 	return &loadouts, nil
 }
 
+// itemGearOwnerVisible holds when the item's current gear row exists and is
+// the owner's to see: the gear of a registration (always), approved gear, or
+// the owner's own unapproved gear. It decides when an item reports the gear's
+// state and decline reason (BR-002 AC-3, BR-034 AC-1, BR-037 AC-3). An item
+// whose registration was deleted keeps its snapshot (BR-030 AC-1) and reports
+// the state only while it still names that same gear row and the owner may see
+// it; a gear row that is gone, or that belongs to someone else's unapproved
+// gear, is a historical snapshot and reports no state and no reason.
+const itemGearOwnerVisible = `(g.gearId IS NOT NULL AND (li.registrationId IS NOT NULL
+	OR g.gearCatalogState = 'approved' OR g.gearCreatorUserId = lo.userId))`
+
 // itemSelect is the one read of a loadout item (ARS-001 section 3). Names and
 // the catalog weight are live from the current gear (the registration's gear,
 // or detachedGearId for a legacy item); an item whose registration was
-// deleted shows its snapshot name and no other live gear value. Weights come
+// deleted shows its snapshot name and no other live gear value, apart from the
+// state and reason of the gear it still names (itemGearOwnerVisible). Weights come
 // from the loadout_item_weight view, the only definition of them. The
 // registration's own weight and count are live and null when the item has no
 // registration (the LEFT JOIN finds nothing). consumable is the item's own
@@ -178,8 +190,11 @@ const itemSelect = `SELECT li.loadoutItemId, li.loadoutId,
 	li.placeId, li.ticked,
 	CASE WHEN li.detachedReason = 'registration_deleted' THEN NULL WHEN g.gearWeight > 0 THEN g.gearWeight END,
 	iw.unitWeight, COALESCE(iw.weightSource, 'none'),
-	r.measuredWeight, r.measuredWeightSource, r.closetCount, li.consumable
+	r.measuredWeight, r.measuredWeightSource, r.closetCount, li.consumable,
+	CASE WHEN ` + itemGearOwnerVisible + ` THEN g.gearCatalogState END,
+	CASE WHEN ` + itemGearOwnerVisible + ` AND g.gearCatalogState = 'not_approved' THEN g.gearStateReason END
 FROM loadout_items li
+LEFT JOIN loadouts lo ON lo.loadoutId = li.loadoutId
 LEFT JOIN user_gear_registrations r ON r.userGearRegistrationId = li.registrationId
 LEFT JOIN gear g ON g.gearId = COALESCE(r.gearId, li.detachedGearId)
 LEFT JOIN manufacture m ON m.manufactureId = g.gearManufactureId
@@ -193,7 +208,8 @@ func scanLoadoutItem(r rowScanner) (*models.LoadoutItem, error) {
 		&it.UsergearRegistrationID, &it.RegistrationExists, &it.DetachedReason,
 		&it.GearName, &it.ManufactureName, &it.CategoryName, &it.TopCategoryName,
 		&it.PlaceID, &it.Ticked, &it.CatalogWeight, &it.UnitWeight, &it.WeightSource,
-		&it.MeasuredWeight, &it.MeasuredWeightSource, &it.ClosetCount, &it.Consumable); err != nil {
+		&it.MeasuredWeight, &it.MeasuredWeightSource, &it.ClosetCount, &it.Consumable,
+		&it.GearCatalogState, &it.GearStateReason); err != nil {
 		return nil, err
 	}
 	return &it, nil
@@ -240,14 +256,21 @@ func LoadoutItemsOwned(ctx context.Context, db sqlRunner, loadoutID, userID int6
 }
 
 // LoadoutItemsPublic returns the items of a loadout already known to be public.
-// An item is listed only if it has a current gear row (BR-016 AC-5). The result
-// is never nil, so it encodes as [] when empty.
+// An item is listed only if it has a current gear row (BR-016 AC-5) and that
+// gear is approved: an item whose gear is a private item or an unapproved
+// contribution is left out, with no detail of it (OC-002 G-5, BR-016 AC-6,
+// BR-037 AC-6). The gear name is the approved catalog row's own, read in the
+// same statement that tests its state: the item's snapshot name (the owner's
+// record of what the gear was called when its registration went, which may be
+// a never-approved name) is never public (OC-002 G-4, G-5). The loadout's
+// total weight is not read here and still counts the left-out items. The
+// result is never nil, so it encodes as [] when empty.
 func LoadoutItemsPublic(db *sql.DB, loadoutID int64) (*[]models.LoadoutItemPublic, error) {
 	rows, err := db.Query(
-		`SELECT li.loadoutItemId, li.loadoutId, g.gearId, li.quantity, li.notes, COALESCE(li.detachedGearName, g.gearName)
+		`SELECT li.loadoutItemId, li.loadoutId, g.gearId, li.quantity, li.notes, g.gearName
 		 FROM loadout_items li
 		 LEFT JOIN user_gear_registrations r ON r.userGearRegistrationId = li.registrationId
-		 JOIN gear g ON g.gearId = COALESCE(r.gearId, li.detachedGearId)
+		 JOIN gear g ON g.gearId = COALESCE(r.gearId, li.detachedGearId) AND `+gearApprovedSQL("g")+`
 		 WHERE li.loadoutId = ? ORDER BY li.loadoutItemId`, loadoutID)
 	if err != nil {
 		return nil, fmt.Errorf("query public loadout items: %w", err)

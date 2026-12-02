@@ -27,7 +27,7 @@ import (
 // ListUserGear list the users registered gear
 //
 //	@Summary		List users gear
-//	@Description	Get a list a users gear
+//	@Description	Get a list a users gear. Only the caller's own registrations can be listed: another user's ID is 403. Each registration reports its gear's state for the owner (gear_catalog_state: approved, or private, waiting or not_approved for the owner's own gear; omitted for a legacy registration whose gear no longer exists) and gear_state_reason, the decline reason, null unless the state is not_approved.
 //	@Security		BearerAuth
 //	@Tags			User gear
 //	@Accept			json
@@ -41,6 +41,7 @@ import (
 //	@Param			container	query		string	false	"show container gear only. valid values are true, false, all"	default(all)
 //	@Success		200			{object}	models.ResponsePayload{items=[]models.UserGear}
 //	@Failure		default		{object}	models.Error
+//	@Failure		403			{object}	models.Error	"another user's registrations"
 //	@Router			/api/v1/usergear/{user}/list [get]
 func ListUserGear(c *gin.Context) {
 	log := c.MustGet("logger").(*zap.SugaredLogger)
@@ -84,23 +85,32 @@ func ListUserGear(c *gin.Context) {
 	}
 	whereSQL := " WHERE " + strings.Join(where, " AND ")
 
+	// The count and the page are read from one snapshot, so a merge, replace
+	// or approval that commits between them cannot give a response whose
+	// total belongs to one state and whose page to another (BR-034, OC-002
+	// G-4). The filters read gear columns, so a merge into gear of another
+	// taxonomy is exactly what would otherwise tear them.
 	ctx := c.Request.Context()
 	var total int
-	if err := db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM user_gear_registrations ugr LEFT JOIN gear g ON g.gearId = ugr.gearId`+userGearCapabilityJoin+whereSQL, args...).Scan(&total); err != nil {
-		respondInternal(c, log, "count registrations", err)
-		return
-	}
-
-	rows, err := db.QueryContext(ctx,
-		`SELECT `+userGearColumns+` FROM user_gear_registrations ugr`+userGearCatalogJoins+userGearOwnLinkJoin+
-			whereSQL+` ORDER BY ugr.userGearRegistrationId LIMIT ? OFFSET ?`,
-		append(args, limit, int64(page-1)*int64(limit))...)
-	if err != nil {
-		respondInternal(c, log, "list registrations", err)
-		return
-	}
-	items, err := scanUserGearRows(rows)
+	var items []models.UserGear
+	err = readSnapshot(ctx, db, func(q sqlRunner) error {
+		if err := q.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM user_gear_registrations ugr LEFT JOIN gear g ON g.gearId = ugr.gearId`+userGearCapabilityJoin+whereSQL, args...).Scan(&total); err != nil {
+			return fmt.Errorf("count registrations: %w", err)
+		}
+		rows, err := q.QueryContext(ctx,
+			`SELECT `+userGearColumns+` FROM user_gear_registrations ugr`+userGearCatalogJoins+userGearOwnLinkJoin+
+				whereSQL+` ORDER BY ugr.userGearRegistrationId LIMIT ? OFFSET ?`,
+			append(args[:len(args):len(args)], limit, int64(page-1)*int64(limit))...)
+		if err != nil {
+			return fmt.Errorf("list registrations: %w", err)
+		}
+		items, err = scanUserGearRows(rows)
+		if err != nil {
+			return fmt.Errorf("list registrations: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
 		respondInternal(c, log, "list registrations", err)
 		return
@@ -112,13 +122,14 @@ func ListUserGear(c *gin.Context) {
 // GetUserGear retrives the users full gear list
 //
 //	@Summary		Get user registered gear with ID
-//	@Description	Get user registeredgear spessific to ID
+//	@Description	Get user registeredgear spessific to ID. Only the owner can; anyone else gets 404, as for an unknown ID. It reports the gear's state for the owner (gear_catalog_state: approved, or private, waiting or not_approved for the owner's own gear; omitted for a legacy registration whose gear no longer exists) and gear_state_reason, the decline reason, null unless the state is not_approved.
 //	@Security		BearerAuth
 //	@Tags			User gear
 //	@Accept			json
 //	@Produce		json
 //	@Param			usergear	path		int				true	"Unique ID of user registered gear you want to get"
 //	@Success		200			{object}	models.UserGear	"desc"
+//	@Failure		404			{object}	models.Error	"unknown registration, or one owned by someone else"
 //	@Router			/api/v1/usergear/registration/{usergear}/get [get]
 func GetUserGear(c *gin.Context) {
 	log := c.MustGet("logger").(*zap.SugaredLogger)
@@ -185,34 +196,51 @@ func InsertUserGear(c *gin.Context) {
 	}
 	// On insert a null new field is the same as an absent one.
 	ctx := c.Request.Context()
-	fields, err := parseRegistrationFields(data, false)
-	if err != nil {
-		// An unknown gear is 404 before a malformed field is 400 (ARS-001 section 1).
-		var exists bool
-		if qerr := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM gear WHERE gearId = ?)`, body.GearID).Scan(&exists); qerr == nil && !exists {
-			respondUserGearError(c, log, errGearNotFound)
-			return
-		}
-		c.IndentedJSON(http.StatusBadRequest, models.Error{Error: err.Error()})
-		return
-	}
+	fields, fieldsErr := parseRegistrationFields(data, false)
 
 	// The owner is the caller. A registration ID in the body is not read.
-	// Gear existence is enforced by the foreign key: a gear ID that is not in
-	// the catalog is 404 (see gearReferenceError).
-	closetCount := int64(1)
-	if fields.closetCount != nil {
-		closetCount = *fields.closetCount
+	// Gear the caller cannot see (unknown, or someone else's private item or
+	// unapproved contribution) is 404 with one body, before a malformed field
+	// is 400 (ARS-001 section 1, OC-002 G-3). The check and the insert run in
+	// one transaction, so the answer is decided within this operation (G-4);
+	// the database trigger on the registration remains the backstop.
+	err = inTx(ctx, db, func(tx *sql.Tx) error {
+		visible, err := gearVisibleTo(ctx, tx, body.GearID, callerID)
+		if err != nil {
+			return err
+		}
+		if !visible {
+			return errGearNotFound
+		}
+		if fieldsErr != nil {
+			return badRequest(fieldsErr.Error())
+		}
+		closetCount := int64(1)
+		if fields.closetCount != nil {
+			closetCount = *fields.closetCount
+		}
+		var measured, source any // NULL unless the request gave both
+		if fields.measured == measuredSet {
+			measured, source = fields.measuredWeight, fields.measuredSource
+		}
+		_, err = tx.ExecContext(ctx,
+			`INSERT INTO user_gear_registrations (gearId, userId, maxContainerWeight, closetCount, measuredWeight, measuredWeightSource)
+			 VALUES (?, ?, ?, ?, ?, ?)`,
+			body.GearID, callerID, body.MaxContainerWeight, closetCount, measured, source)
+		if err != nil {
+			return gearReferenceError(ctx, tx, body.GearID, err)
+		}
+		return nil
+	})
+	if isTriggerViolation(err) {
+		// The visibility check above runs in the same transaction, so the
+		// trigger can only fire if that check is missing or wrong. Answer as
+		// the rule does and log it (ARS-001 section 1).
+		log.Errorf("registration insert refused by the gear visibility trigger (a handler check is missing): %v", err)
+		err = errGearNotFound
 	}
-	var measured, source any // NULL unless the request gave both
-	if fields.measured == measuredSet {
-		measured, source = fields.measuredWeight, fields.measuredSource
-	}
-	if _, err := db.ExecContext(ctx,
-		`INSERT INTO user_gear_registrations (gearId, userId, maxContainerWeight, closetCount, measuredWeight, measuredWeightSource)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		body.GearID, callerID, body.MaxContainerWeight, closetCount, measured, source); err != nil {
-		respondUserGearError(c, log, gearReferenceError(ctx, db, body.GearID, err))
+	if err != nil {
+		respondUserGearError(c, log, err)
 		return
 	}
 
@@ -330,7 +358,7 @@ func UpdateUserGear(c *gin.Context) {
 //	@Tags			User gear
 //	@Accept			json
 //	@Produce		json
-//	@Param			userGear	path		int				true	"Unique ID of userGear you want to update"
+//	@Param			usergear	path		int				true	"Unique ID of userGear you want to update"
 //	@Success		200			{object}	models.Status	"status: success when all goes well"
 //	@Failure		default		{object}	models.Error
 //	@Router			/api/v1/usergear/registration/{usergear}/delete [delete]
@@ -402,6 +430,12 @@ func respondUserGearError(c *gin.Context, log interface{ Errorf(string, ...any) 
 		c.IndentedJSON(oe.status, models.Error{Error: oe.msg})
 		return
 	}
+	// The archive trigger of 000013 refused a write whose API check passed
+	// (an archive committed in between, or a path missed the check): the
+	// same 409, logged (ADR-005 D-8).
+	if respondArchivedAssignmentViolation(c, err) {
+		return
+	}
 	respondInternal(c, log, "registration operation failed", err)
 }
 
@@ -463,14 +497,27 @@ func parseRegistrationFields(body []byte, clearable bool) (registrationFields, e
 		f.measured, f.measuredWeight, f.measuredSource = measuredSet, w, src
 	}
 
-	if count, ok := raw["closet_count"]; ok && !isJSONNull(count) {
-		n, valid := wholeGrams(count)
-		if !valid {
-			return f, errors.New("closet_count must be a whole number, at least 1")
-		}
-		f.closetCount = &n
+	count, err := parseClosetCount(raw)
+	if err != nil {
+		return f, err
 	}
+	f.closetCount = count
 	return f, nil
+}
+
+// parseClosetCount reads closet_count from a request body: absent or null is
+// "not named" (nil), anything else must be a whole number of at least 1
+// (BR-036 AC-1). One rule for every write that sets a registration's count.
+func parseClosetCount(raw map[string]json.RawMessage) (*int64, error) {
+	count, ok := raw["closet_count"]
+	if !ok || isJSONNull(count) {
+		return nil, nil
+	}
+	n, valid := wholeGrams(count)
+	if !valid {
+		return nil, errors.New("closet_count must be a whole number, at least 1")
+	}
+	return &n, nil
 }
 
 // wholeGrams parses a JSON number written as a plain integer of at least 1.
