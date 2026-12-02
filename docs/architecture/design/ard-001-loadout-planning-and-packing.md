@@ -57,7 +57,7 @@ Milestones as given by the dispatcher (A to E). Where the requirements index ord
 | BR-033 AC-8 (merge keeps everything the user provided) | D | ADR-005 D-4: only registration `gearId` (and detached items' `detachedGearId`) written; no loss path, so its 409 is unreachable | row-diff test before and after merge |
 | BR-033 AC-9 | D | review list reads `waiting` only | private item never in the list |
 | BR-034 AC-1 to AC-7 | D | ADR-005 D-1, D-4, D-7; contribution routes; `gear_contribution_closures` (amended 2026-11-25) | BR-034 verification; ARS-001 milestone D tests T-D9, T-D12, T-D13 |
-| BR-035 AC-1 to AC-7 | E | migration 000014; lookup | BR-035 verification |
+| BR-035 AC-1 to AC-7 | E | migration 000015 (renumbered 2026-12-02: 000014 is the progress fence, [ADR-007](/docs/architecture/decisions/adr-007-progress-ordering-fence.md)); lookup | BR-035 verification |
 | BR-036 AC-1 to AC-5 | B | `closetCount` | BR-036 verification |
 | OC-001 G-3, invariant | A to D | triggers of ADR-003 D-5 and ADR-005 D-5; merge exception ADR-005 D-4 | direct-SQL trigger tests; merge row-diff test |
 | OC-002 G-1 to G-5 | D | ADR-005 D-2 predicate; public filter | OC-002 verification; route-table test |
@@ -155,7 +155,7 @@ Every new operation is listed in ARS-001 section 4 with its refusals. Paired ope
 ## Verification and composition
 
 1. **Deployed-frontend replay suite** (ADR-004), run in every milestone.
-2. **Migration tests**: 000011 on a version-10 database (matched, unmatched, orphan items; loadouts without items); 000012 view replacement; 000013 on existing gear (all `approved`, review round 0, no closures; round trigger and closure CHECKs, ARS-001 2.3); 000014; cutover.
+2. **Migration tests**: 000011 on a version-10 database (matched, unmatched, orphan items; loadouts without items); 000012 view replacement; 000013 on existing gear (all `approved`, review round 0, no closures; round trigger and closure CHECKs, ARS-001 2.3); 000014 (two empty fence tables, CHECKs, cascades, down, backup before the upgrade; `migration14_test.go`); 000015 (milestone E); cutover.
 3. **Requirement verification semantics** of each BR and OC as API tests through `newRouter`, as the existing `*_authz_test.go` do.
 4. **Direct-SQL trigger tests** for I-1 to I-4 and the registration visibility trigger.
 5. **Composition checks**: delete a registration that is a bag containing a bag with ticked items, then copy the loadout (detached item left out, nesting correct); merge a contribution whose registration is a bag in two loadouts with ticks and a closed state (I-8 row diff); BR-029 AC-3 example after each of: measured weight change, catalog edit, merge.
@@ -168,7 +168,8 @@ Every new operation is listed in ARS-001 section 4 with its refusals. Paired ope
 | B | BR-026, BR-027, BR-028, BR-036, rest of BR-029 | `000012_weights_roles_stage` | registration and loadout field additions, `consumable` |
 | C | BR-031, BR-014 amendment | none | copy |
 | D | BR-002, BR-032, BR-033, BR-034, BR-037, OC-002 (incl. G-6), BR-001 AC-7, AC-9, BR-009 AC-8, BR-016 AC-6 | `000013_gear_catalog_states` (incl. archive flags and triggers) | `new-gear`, contribution and review routes; predicate in every catalog read; archive routes, refusing taxonomy deletes, archive filter on three lists |
-| E | BR-035, BR-001 AC-8 | `000014_codes` | code lookup; code fields |
+| E | BR-035, BR-001 AC-8 | `000015_codes` (was reserved as `000014_codes`; renumbered 2026-12-02 by the merge-order rule, because the progress fence of [ADR-007](/docs/architecture/decisions/adr-007-progress-ordering-fence.md) took 000014) | code lookup; code fields |
+| Progress fence (not a milestone; BR-025 AC-7 amendment) | BR-025 AC-7 | `000014_progress_fences` | optional `client_id`/`client_seq` on tick and close; `progress_fence` on `/full` |
 | Cutover | BR-023 AC-1, AC-7 | next free number | gear-only insert refused |
 
 **Why BR-030 is in A (accepted by the dispatcher):** milestone A's migration decides the foreign-key action on `loadout_items.registrationId`. Without `SET NULL` and the snapshot trigger, deleting a registration that is used in a loadout would fail with a foreign-key error from the day items reference registrations. In A the snapshot uses the catalog weight; B's view replacement adds the measured weight automatically. BR-036 has no structural dependency and stays in B.

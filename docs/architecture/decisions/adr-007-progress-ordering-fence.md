@@ -1,0 +1,99 @@
+---
+type: Architecture Decision
+title: ADR-007 Progress ordering fence - per target and per browser client sequence on tick and close
+description: How gogear-api realizes the BR-025 AC-7 amendment. A tick or close request may carry client_id and client_seq; the API keeps, per target and per client_id, the highest client_seq applied and its value, checks and records it in the same write transaction as the change, refuses an older request with 409 superseded, answers an exact repeat 200 without writing, and advertises the capability as progress_fence 1 on the loadout /full read. Requests without the fields and other clients keep last-decided-wins.
+tags: [architecture, api, packing, ordering, fence, idempotency, sqlite, migration, loadout-planning]
+timestamp: 2026-12-02T00:00:00Z
+---
+
+# ADR-007 — Progress ordering fence: per target and per browser client sequence on tick and close
+
+**Status:** Accepted by the architect for downstream work (frontend ADR-003 and ARS-002, 2026-12-02). **Implemented in code** on branch `feat/pack-progress-fence` (2026-12-02, written against `main` at `e9ee371` = `v4.14.0`); local only: not pushed, not merged, not released, not deployed, not accepted. Independent review is pending. Exact contract: [ARS-001](/docs/architecture/spec/ars-001-loadout-loop-schema-and-api.md) section 2.4a and section 4 "Progress ordering fence". Requirement: [BR-025](/docs/requirements/requirements/br-025-packing-progress-saved-per-loadout.md) AC-7, amended the same day. Origin: Loom Action `9a613aec-08be-4ca0-90f8-047c96d9c78e` node T4.1, architect handoff `2829901c-25a3-4569-a0d1-5d106ba7a4d7`; the frontend's decision record is its `docs/architecture/decisions/adr-003-pack-progress-per-browser-ordering-fence.md` and its wire specification `docs/architecture/spec/ars-002-pack-progress-fence-wire-contract.md`. This document and ARS-001 are the API-side authority; they must say what those say, and a difference is a defect to reconcile.
+
+## In brief
+
+**What changes.** `POST /loadout/:loadout/item/:item/tick` and `POST /loadout/:loadout/place/:place/close` accept two optional fields, `client_id` (a random id the browser keeps) and `client_seq` (a number that grows with every send from that browser for that loadout). Per target and per `client_id` the API stores the highest `client_seq` it applied and the value it set. In the same `BEGIN IMMEDIATE` transaction as the change it:
+
+- applies a request whose sequence is higher than the stored one (or when none is stored), and records it;
+- refuses a request whose sequence is lower, or equal with another value, with `409` and a `superseded` body, changing nothing;
+- answers an exact repeat with `200` and changes nothing.
+
+A request without the fields behaves and answers exactly as before. Another browser or device is another `client_id`, so it is never refused because of this one. `GET /loadout/:loadout/full` carries `"progress_fence": 1` so a client can tell that this build enforces the fence.
+
+**Why.** Without it a request whose answer was lost can still be applied later, after a newer value from the same browser, and the browser cannot know. With it, once a newer request of that browser has been applied, an older one that arrives afterwards is refused. This lets the offline Pack client send the newest value instead of holding it indefinitely.
+
+**Normal example.** The owner closes "Lid" (send 41, `closed: true`); the answer is lost. They open it again (send 42, `closed: false`): `200` with `client_seq: 42`. If send 41 now reaches the API: `409 {"error":"superseded","place_id":3,"client_seq":41,"applied_client_seq":42}`; "Lid" stays open.
+
+**Limits.** Ordering is guaranteed only among fenced requests of one `client_id` for one target. Across devices and against older clients the request decided last still wins. It does not change what a `200` means, Plan edits, or any other endpoint.
+
+## Derived from
+
+- The frontend ADR-003 and ARS-002 named above, and the owner's direction they record: durable newest intent in the same browser; tick and close only; ordered per target and per browser; older clients and cross-device semantics unaffected. (The frontend ADR reports that it found no separate Loom record of that approval; the dispatch is the source recorded in the BR-025 amendment.)
+- [BR-025](/docs/requirements/requirements/br-025-packing-progress-saved-per-loadout.md) AC-2, AC-6, AC-7, AC-9; [OC-001](/docs/requirements/obligation-contracts/oc-001-owner-scoped-data-operations.md) (owner only); [BR-031](/docs/requirements/requirements/br-031-copy-a-loadout.md) (copy starts clean); [BR-038](/docs/requirements/requirements/br-038-backup-before-schema-migration.md) and [ADR-006](/docs/architecture/decisions/adr-006-pre-migration-backup-and-restore.md) (backup before 000014); [BR-022](/docs/requirements/requirements/br-022-merge-to-main-releases-and-deploys.md) (a feat commit releases a minor version).
+- Code read this session at `e9ee371`: `pkg/api/loadout_items.go` `TickLoadoutItem`, `pkg/api/loadout_places.go` `CloseLoadoutPlace`, `pkg/api/loadouts.go` `GetLoadoutFull`, `pkg/api/loadout_helpers.go` (`inTx`, `opError`), `pkg/utils/main.go` `SQLiteDSN` (`_txlock=immediate`, WAL, foreign keys on), `pkg/api/replay_deployed_frontend_test.go`.
+
+## Satisfies
+
+| Requirement | How | Evidence |
+|---|---|---|
+| BR-025 AC-2 (set, not toggle; a repeat succeeds) | Unfenced path unchanged; a fenced exact repeat answers `200` without writing | F3, F6 |
+| BR-025 AC-6 (an answered change is visible to every later read) | Fence row and target value commit together before `200` | F1, F8 |
+| BR-025 AC-7 (404 for a gone target; last decided wins) | 404 and 400 are decided before the fence; last decided wins across clients and for unfenced requests. **Amended** for fenced requests of one browser | F2 to F7 |
+| BR-025 AC-9, OC-001 (owner only) | The fence is read only after the owned-target check; a foreign request is 404 and touches no fence row | F7 |
+| Older clients unaffected (owner direction) | No fields: the old statement alone, the old response bytes, no fence row read or written | F6, F13 |
+| BR-031 (a copy starts clean) | The copy handler inserts no fence row | F10 |
+
+## Options considered
+
+1. **No fence.** Keeps last-decided-wins for everyone but leaves a browser unable to order its own sends after a lost answer. This is the problem.
+2. **Loadout-wide sequence per client.** A newer value for item 1 would be refused because a later sequence for item 2 landed first, so a 409 would be ambiguous. Rejected.
+3. **Compare-and-set on the previous value.** Every write from another device would make the pending send conflict, and it changes AC-7 for everyone. Rejected.
+4. **Client timestamps.** AC-7 refuses ordering by client time. Rejected.
+5. **Idempotency keys only.** Replays one answer but does not order different requests of one browser. Rejected.
+6. **Per-target, per-client sequence fence with exact-repeat replay (chosen).** One row per (target, client); compare and record inside the existing write transaction; additive request fields, additive response field.
+
+## Decision
+
+1. **Key.** Per target (`loadout_items.loadoutItemId` for ticks, `loadout_places.placeId` for closes) and per `client_id`: two tables with `ON DELETE CASCADE` to their target, holding `lastSeq` and `lastValue` (migration 000014).
+2. **Rule**, inside the existing `inTx` after the 404 and 400 checks: no row or a higher `client_seq` → apply and upsert; same `client_seq` and value → no write, `200`; lower, or same with another value → no write, `409` `superseded` with `applied_client_seq`.
+3. **Opt-in per request.** Both fields or neither; exactly one, a `null`, or an invalid value is `400`. No fields: today's behavior and bytes.
+4. **Capability** `progress_fence: 1` on `/full`, always present in a build that enforces this.
+5. **One shared helper**, `pkg/api/progress_fence.go`, owns parsing, the rule and the 409 body; the two handlers call it, so the rule has one implementation. Table names are package constants, never request input.
+
+### Transactional guarantees
+
+| # | Guarantee | Enforced by |
+|---|---|---|
+| G1 | After (T, C, s) is applied, a later-arriving (T, C, s' < s) changes nothing, and (T, C, s) again changes nothing | Compare and upsert in the same `BEGIN IMMEDIATE` transaction as the `UPDATE`; SQLite's write lock serializes all writers |
+| G2 | Fence row and target value commit together or neither does; the answer is written after commit | `inTx` rolls back on any error |
+| G3 | A 409, 400 or 404 request writes nothing, including no fence row | Order: 404, 400, fence, write |
+| G4 | An unfenced request reads and writes no fence row and keeps today's bytes | Separate code path; `client_seq` is omitted from the response when absent |
+| G5 | A fenced request is never refused because of another `client_id` or an unfenced request | The key includes `client_id`; unfenced writes never touch rows |
+| G6 | Rows disappear with their target, loadout or user; a copy has none | `ON DELETE CASCADE` with foreign keys on; the copy inserts none |
+
+G1 does not depend on the single replica or the `Recreate` strategy; it depends on SQLite's write lock on one database file. Those two only mean no request is in flight across a deploy.
+
+## Readings and local deviations from the frontend ARS-002
+
+These were decided while implementing, are listed so the contract owner can confirm or change them, and change no accepted behavior:
+
+1. `client_seq` must be a plain integer token. `3.0` and `1e2` are `400` (the specification says "a fraction … is invalid" and "JSON integer"; a browser number serializes `3`).
+2. Body keys are matched by Go's `encoding/json`, as for every other body of the API.
+3. The specification's atomicity proof says "force the `UPDATE` or the upsert to fail: `500`". A failing upsert (a CHECK) answers `500`. A failing target `UPDATE` caused by a database trigger answers the existing trigger refusal (`409` with a `models.Error` body, not the `superseded` body), because the routes already map a trigger refusal to `409`. A client that reads only the `superseded` body as definitive treats it as unconfirmed, which is safe. Both cases leave neither table changed.
+4. The `409` body is compact JSON.
+
+## Rollout and rollback
+
+- Merge and deploy like any migration (BR-022): the pod starts, the pre-migration backup is taken (ADR-006), then 000014 runs. Old frontends are unaffected (G4); the deployed frontend's replay suite passes unchanged (F13). A durable frontend in front of a build without the fence sees no `progress_fence` and keeps its hold rule; this build in front of an old frontend changes nothing for it.
+- Rollback: the down migration drops both tables (nothing else changes), or restore the pre-migration backup (ADR-006). `/full` then lacks the flag.
+- A later migration that rebuilds `loadout_items` or `loadout_places` must preserve the fence rows (ARS-001 section 2.4a).
+
+## Consequences
+
+- **Positive:** a browser can send its newest intent after a lost answer; a browser re-send is harmless; `409 superseded` has one meaning; targets are independent; older clients and other devices are unchanged.
+- **Negative:** two tables, and one extra read in the write transaction of a fenced request; a response field and a `/full` field to keep; no expiry of rows (revisit past 10x the `loadout_items` row count).
+- **Neutral:** nothing changes for Plan edits or any other endpoint. Logging is unchanged and `client_id` is not logged.
+
+## Confirmation
+
+Tests are listed in ARS-001 section 4 ("Required tests for the progress ordering fence"): F1 to F12 and F14 in `pkg/api/progress_fence_test.go` and `migration14_test.go`, F13 by the unchanged deployed-frontend replay. The frontend claims F15 to F24 (real IndexedDB, a faulting proxy) are the frontend's and have not run against this build. Reconsider if request logs ever show one client's lower sequence applied after a higher one for the same target, if the API moves off a single SQLite file or adds a writer that bypasses `inTx`, if ordering across devices is requested, or if Plan edits are to be queued offline.

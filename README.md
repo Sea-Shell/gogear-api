@@ -70,6 +70,8 @@ Migration `000009` adds the container settings of the catalog categories (`top_c
 
 Migration `000010` seeds the container settings from the old per-gear flags: a sub-category with at least one flagged gear item becomes an explicit container category, unless it already has an explicit setting. Top categories are not changed. It runs once per database, whether the database comes from version 8 or 9, and seeds nothing on a fresh database. No admin action is needed after deploying it. Its down migration changes no data (a seeded setting cannot be told apart from one an admin set), so down to 9 keeps the seeded settings. Admins can still change any setting through the admin API afterwards.
 
+Migration `000014` adds two tables for the ordering fence of ticks and closes (`loadout_item_tick_fences`, `loadout_place_close_fences`; see ADR-007). It changes no existing table or row. Its down migration drops them, which leaves every tick and closed state as it is and makes ticks and closes last-decided-wins again.
+
 After running its migrations the service prints `gogear-api migrations: version=<N> dirty=<true|false>` to stdout, whatever the log level (also when nothing changed). The release workflow checks this line after a deploy. The `gogear-api backup:` lines (above) go to stdout the same way, and the workflow includes them in its failure diagnostics.
 
 The migrations in `migrations/` are the only source of the schema. The old seed scripts `sql/database.sql` and `sql/patch.sql` were removed because they cannot create a current schema.
