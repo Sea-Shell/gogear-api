@@ -114,7 +114,7 @@ jobs:
       # baseline ones; the deploy uses neither, only the digest verified below.
       - name: Build and push
         id: build_push
-        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: ./Dockerfile
@@ -198,7 +198,7 @@ jobs:
           method: kubeconfig
           kubeconfig: ${{ secrets.K8S_KONFIG }}
       - name: Tailscale
-        uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8 # v4
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
         with:
           oauth-client-id: ${{ secrets.TS_ACTION_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_ACTION_CLIENT_SECRET }}
