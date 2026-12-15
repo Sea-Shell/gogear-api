@@ -3,10 +3,14 @@ type: Log
 title: Architecture change log
 description: Chronological record of changes to the GoGear API architecture bundle.
 tags: [log]
-timestamp: 2026-12-02T00:00:00Z
+timestamp: 2026-12-15T00:00:00Z
 ---
 
 # Architecture change log
+
+## 2026-12-15
+
+- **Fenced body format 2 (frontend ADR-006 and ARS-002 section 7; Loom Action `9a613aec-08be-4ca0-90f8-047c96d9c78e`, architect result `ddb3cb25-b20d-4643-b1a1-89ebddb04695`; code on branch `feat/pack-progress-fence-format-2` from `origin/main` = `v4.15.3` = `b41bd51`; local only: not pushed, not merged, not released, not deployed, not independently reviewed):** [ADR-007](/docs/architecture/decisions/adr-007-progress-ordering-fence.md) gains an addendum and a rollback note; [ARS-001](/docs/architecture/spec/ars-001-loadout-loop-schema-and-api.md) section 4 gains "Fenced body format 2", the changed tick, close and `/full` rows and the required tests F25 to F30. The tick and close routes accept `{"value", "client_id", "client_seq"}` as a second fenced format, ordered by the same fence tables and rows as format 1 (no migration), refused with `400` when it also carries `ticked` / `closed` in any letter case, and `/full` adds `progress_fence_formats: [1, 2]`. Unfenced and format 1 requests are unchanged (a fixed sequence of 50 answered byte for byte as by `v4.15.3`). The released `v4.15.3` and `v4.14.0` handlers refuse format 2 with `400` and write nothing (local check, not committed). Swagger regenerated with swag v1.16.6. **Not claimed:** that a destructive rollback is safe (the down step still deletes the fence rows; the in-transit residual of ADR-007 is not closed); BR-025 AC-7 text is not changed here (its owner records format 2); no release, deployment or review.
 
 ## 2026-12-02
 

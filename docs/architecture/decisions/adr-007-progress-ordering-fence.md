@@ -1,14 +1,16 @@
 ---
 type: Architecture Decision
 title: ADR-007 Progress ordering fence - per target and per browser client sequence on tick and close
-description: How gogear-api realizes the BR-025 AC-7 amendment. A tick or close request may carry client_id and client_seq; the API keeps, per target and per client_id, the highest client_seq applied and its value, checks and records it in the same write transaction as the change, refuses an older request with 409 superseded, answers an exact repeat 200 without writing, and advertises the capability as progress_fence 1 on the loadout /full read. Requests without the fields and other clients keep last-decided-wins.
+description: How gogear-api realizes the BR-025 AC-7 amendment. A tick or close request may carry client_id and client_seq; the API keeps, per target and per client_id, the highest client_seq applied and its value, checks and records it in the same write transaction as the change, refuses an older request with 409 superseded, answers an exact repeat 200 without writing, and advertises the capability as progress_fence 1 on the loadout /full read. Requests without the fields and other clients keep last-decided-wins. Addendum 2026-12-15: fenced body format 2 ({"value", "client_id", "client_seq"}) is ordered by the same fence rows, is refused with 400 by every build without it, and is advertised as progress_fence_formats [1, 2].
 tags: [architecture, api, packing, ordering, fence, idempotency, sqlite, migration, loadout-planning]
-timestamp: 2026-12-02T00:00:00Z
+timestamp: 2026-12-15T00:00:00Z
 ---
 
 # ADR-007 — Progress ordering fence: per target and per browser client sequence on tick and close
 
 **Status:** Accepted by the architect for downstream work (frontend ADR-003 and ARS-002, 2026-12-02). **Implemented in code** on branch `feat/pack-progress-fence` (2026-12-02, written against `main` at `e9ee371` = `v4.14.0`); local only: not pushed, not merged, not released, not deployed, not accepted. Independent review is pending. Exact contract: [ARS-001](/docs/architecture/spec/ars-001-loadout-loop-schema-and-api.md) section 2.4a and section 4 "Progress ordering fence". Requirement: [BR-025](/docs/requirements/requirements/br-025-packing-progress-saved-per-loadout.md) AC-7, amended the same day. Origin: Loom Action `9a613aec-08be-4ca0-90f8-047c96d9c78e` node T4.1, architect handoff `2829901c-25a3-4569-a0d1-5d106ba7a4d7`; the frontend's decision record is its `docs/architecture/decisions/adr-003-pack-progress-per-browser-ordering-fence.md` and its wire specification `docs/architecture/spec/ars-002-pack-progress-fence-wire-contract.md`. This document and ARS-001 are the API-side authority; they must say what those say, and a difference is a defect to reconcile.
+
+**Addendum 2026-12-15 (fenced body format 2).** Accepted by the architect for downstream work as the API part of the frontend's ADR-006 and ARS-002 section 7 (Loom Action `9a613aec-08be-4ca0-90f8-047c96d9c78e`, architect result `ddb3cb25-b20d-4643-b1a1-89ebddb04695`). **Implemented in code** on branch `feat/pack-progress-fence-format-2`, written against `origin/main` = `v4.15.3` = `b41bd512338346685457594a3f87936b3e01f54e` (verified 2026-12-15, no drift); local only: not pushed, not merged, not released, not deployed, not independently reviewed. See "Addendum: fenced body format 2" below.
 
 ## In brief
 
@@ -83,6 +85,23 @@ These were decided while implementing, are listed so the contract owner can conf
 
 There is no deviation on failures: an unexpected failure of a fenced request (the fence read, the target `UPDATE` or the fence upsert, including a trigger or constraint refusal) is `500` with the generic body and both writes rolled back, as ARS-002 section 2 and F8 say. The routes' existing mapping of a trigger or unique refusal to `409` is kept for unfenced requests only, so `409` on a fenced request always means `superseded`. (The first implementation, commit `8b0188c`, let a trigger refusal of the target write reach that mapping and answered a generic `409`; this was an unapproved exception and is corrected.)
 
+## Addendum: fenced body format 2
+
+**Why.** The frontend's durable engine must never have a fenced request applied by an API that does not know the fence. Format 1 carries `ticked` / `closed`, so v4.14.0 applies it as an ordinary request. Format 2 carries the value under `value` instead. Every released tick and close handler from v4.11.0 to v4.15.3 requires `ticked` / `closed` and answers `400` before its `UPDATE`, so a format 2 request is either ordered by the fence or not applied at all (frontend ADR-006; the source reading is theirs, the runtime check of v4.15.3 and v4.14.0 is under "Confirmation").
+
+**Contract** (exact text: [ARS-001](/docs/architecture/spec/ars-001-loadout-loop-schema-and-api.md) section 4, "Fenced body format 2"):
+
+1. A body with a `value` key is format 2. `value` must be a boolean, `client_id` and `client_seq` must both be present and valid, and the body must have no key that `encoding/json` matches to `ticked` (tick) or `closed` (close), in any letter case, `null` included. Anything else is `400` and writes nothing.
+2. Format 2 uses the same fence tables, the same row per target and `client_id`, the same comparison and the same upsert as format 1, in the same transaction and order (404, 400, fence, write). Formats 1 and 2 of one `client_id` share one sequence order. **No migration.**
+3. Responses are those of a fenced format 1 request: `200` with the route's own value key and `client_seq`, the `409` `superseded` body, `404`, `400`, `500`.
+4. A format 2 request never runs without the fence. If the fence cannot run (for example its tables are missing, the operator error described under "Rollout and rollback"), it is `500` and nothing is written.
+5. `/full` adds `progress_fence_formats: [1, 2]`. `progress_fence: 1` keeps its meaning. Unfenced and format 1 requests and responses are unchanged.
+
+**Readings and limits** (decided while implementing; for the contract owner to confirm):
+- `value` is matched like every other key, by `encoding/json` (`VALUE` counts). A `null` `ticked` / `closed` next to `value` is refused; the frontend ARS-002 section 7.1 literally says "the field stays nil after decoding", which would accept `"ticked": null`. The stricter reading was chosen so no body with the legacy key reaches the fence-free path under any build. A build that does not know format 2 refuses `"ticked": null` with `400` as well, so the strictness costs a client nothing.
+- A request that is not format 2 but carries a `value` key (an unknown key before) is now read as format 2. If it has `ticked` / `closed` it is `400`. Released frontends send no `value`; other clients are not known.
+- The format 2 guarantee depends on the older build's handlers being the ones read at the tags; a build older than v4.11.0 was not inspected.
+
 ## Rollout and rollback
 
 - Merge and deploy like any migration (BR-022): the pod starts, the pre-migration backup is taken (ADR-006), then 000014 runs. Old frontends are unaffected (G4); the deployed frontend's replay suite passes unchanged (F13). A durable frontend in front of a build without the fence sees no `progress_fence` and keeps its hold rule; this build in front of an old frontend changes nothing for it.
@@ -98,6 +117,7 @@ There is no deviation on failures: an unexpected failure of a fenced request (th
   - **Way 2, restore the pre-migration backup (loses data).** The schema-13 backup taken before `000014` ran (ADR-006) returns the database to its state at backup time: **every write made after the backup is lost**, including ticks and closes and any other user's changes. Use it when way 1 cannot be used or its verification fails. Restore it with the README instructions, which also name the older release to deploy (the one whose newest migration is the backup's schema). The same warning applies: if the current build starts on the restored schema-13 file it migrates to 14 again and advertises `progress_fence: 1` again; that is a re-upgrade, not a rollback.
   - What an older image does when it starts on a database that is still at version 14 is not changed or tested by this decision; do not rely on it.
 - A later migration that rebuilds `loadout_items` or `loadout_places` must preserve the fence rows (ARS-001 section 2.4a).
+- **Format 2 and rollback (addendum 2026-12-15).** Format 2 adds no migration, so the procedures above are unchanged and still operator-run; nothing here was run against production and no destructive rollback is claimed safe. What changes is what an older image does with a format 2 request: any image from v4.11.0 to v4.15.3, and v4.14.0 after way 1, answers `400` and writes nothing. A build with format 2 on a database without the fence tables (the way-1 mistake above) answers `500` and writes nothing, and its `/full` still lists format 2 because it does not check the tables. **Not closed:** the down step deletes the fence rows. A format 2 (or format 1) request still in transit across a down step and a later re-upgrade can be applied after a newer request that was applied before the down step. This rests on the existing premise that no request is in flight across a restart; whether it is accepted is the owner's decision, not this change's.
 
 ## Consequences
 
@@ -107,4 +127,4 @@ There is no deviation on failures: an unexpected failure of a fenced request (th
 
 ## Confirmation
 
-Tests are listed in ARS-001 section 4 ("Required tests for the progress ordering fence"): F1 to F12 and F14 in `pkg/api/progress_fence_test.go` and `migration14_test.go`, F13 by the unchanged deployed-frontend replay. The frontend claims F15 to F24 (real IndexedDB, a faulting proxy) are the frontend's and have not run against this build. Reconsider if request logs ever show one client's lower sequence applied after a higher one for the same target, if the API moves off a single SQLite file or adds a writer that bypasses `inTx`, if ordering across devices is requested, or if Plan edits are to be queued offline.
+Tests are listed in ARS-001 section 4 ("Required tests for the progress ordering fence"): F1 to F12 and F14 in `pkg/api/progress_fence_test.go` and `migration14_test.go`, F13 by the unchanged deployed-frontend replay. Format 2 (addendum): F25 to F28 and F30 in `pkg/api/progress_fence_test.go` and F29 as the local check against the released v4.15.3 and v4.14.0 handlers (ARS-001 section 4, "Required tests for fenced body format 2"). The frontend claims F15 to F24 (real IndexedDB, a faulting proxy) are the frontend's and have not run against this build. Reconsider if request logs ever show one client's lower sequence applied after a higher one for the same target, if the API moves off a single SQLite file or adds a writer that bypasses `inTx`, if ordering across devices is requested, or if Plan edits are to be queued offline.
