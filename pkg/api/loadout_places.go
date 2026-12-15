@@ -636,14 +636,14 @@ func OrderLoadoutPlaces(c *gin.Context) {
 // CloseLoadoutPlace sets whether a place is closed.
 //
 //	@Summary		Close or open loadout place
-//	@Description	Set (not toggle) the closed state of Worn, Last minute or a bag of a loadout owned by the caller, whatever the ticks of its items. Setting the value it already has succeeds. Never changes a tick or the closed state of another place. The body may carry the ordering fence, client_id (16 to 64 of A-Z a-z 0-9 - _) and client_seq (integer 1 to 9007199254740991), both or neither; exactly one, null or an invalid value is 400. A fenced request is applied when the API has no request of that client_id for the place or only a lower client_seq; the 200 body echoes client_seq. The same client_seq with the same value is answered 200 and changes nothing. A lower client_seq, or the same one with another value, is 409 with the superseded body and changes nothing. Requests without the pair, and requests of another client_id, are not affected and the last one decided wins. A place ID of 0 or a non-number ("no place" cannot be closed) is 400; an unknown or foreign place is 404; a missing or non-boolean closed is 400.
+//	@Description	Set (not toggle) the closed state of Worn, Last minute or a bag of a loadout owned by the caller, whatever the ticks of its items. Setting the value it already has succeeds. Never changes a tick or the closed state of another place. The body may carry the ordering fence, client_id (16 to 64 of A-Z a-z 0-9 - _) and client_seq (integer 1 to 9007199254740991), both or neither; exactly one, null or an invalid value is 400. A fenced request is applied when the API has no request of that client_id for the place or only a lower client_seq; the 200 body echoes client_seq. The same client_seq with the same value is answered 200 and changes nothing. A lower client_seq, or the same one with another value, is 409 with the superseded body and changes nothing. Requests without the pair, and requests of another client_id, are not affected and the last one decided wins. Fenced body format 2 sends the value as value (boolean) instead of closed, together with client_id and client_seq, which are then required; it is ordered by the same fence as format 1 (one client_seq order per client_id and place). A body with value and a closed key in any letter case (null included), a value that is not a boolean, or value without the pair is 400 and changes nothing. Builds that predate format 2 answer 400 to it, so it is never applied without the fence. If the fence cannot run, a format 2 request is 500 and changes nothing. A place ID of 0 or a non-number ("no place" cannot be closed) is 400; an unknown or foreign place is 404; a missing or non-boolean closed is 400.
 //	@Security		BearerAuth
 //	@Tags			Loadouts
 //	@Accept			json
 //	@Produce		json
 //	@Param			loadout	path		int						true	"Loadout ID"
 //	@Param			place	path		int						true	"Place ID"
-//	@Param			body	body		models.LoadoutPlaceClose	true	"closed (boolean, required); client_id and client_seq (optional, together)"
+//	@Param			body	body		models.LoadoutPlaceClose	true	"closed (boolean, required) or, in fenced format 2, value (boolean) with client_id and client_seq (required); client_id and client_seq otherwise optional, together"
 //	@Success		200		{object}	models.LoadoutPlaceCloseResult
 //	@Failure		400		{object}	models.Error
 //	@Failure		404		{object}	models.Error
@@ -686,14 +686,11 @@ func CloseLoadoutPlace(c *gin.Context) {
 		if err := json.Unmarshal(data, &body); err != nil {
 			return badRequest(err.Error())
 		}
-		if body.Closed == nil {
-			return badRequest("closed (true or false) is required")
-		}
 		var err error
-		if fence, err = body.progressFenceFields.parse(); err != nil {
+		if closed, fence, err = body.progressFenceFields.resolve("closed", body.Closed,
+			body.Value != nil && closedKeyPresent(data)); err != nil {
 			return err
 		}
-		closed = *body.Closed
 		return placeCloseFence.apply(ctx, tx, placeID, fence, closed, func() error {
 			res, err := tx.ExecContext(ctx,
 				`UPDATE loadout_places SET closed = ? WHERE placeId = ? AND loadoutId = ?`, closed, placeID, loadoutID)

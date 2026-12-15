@@ -501,6 +501,17 @@ definitions:
           and close routes (ADR-007). A client uses the fence only for exactly 1.
         example: 1
         type: integer
+      progress_fence_formats:
+        description: |-
+          ProgressFenceFormats lists the fenced body formats this build accepts
+          (ascending): 1 is ticked/closed with client_id and client_seq, 2 is value
+          with client_id and client_seq. A client sends format 2 only when it lists 2.
+        example:
+        - 1
+        - 2
+        items:
+          type: integer
+        type: array
     type: object
   models.LoadoutItem:
     properties:
@@ -622,6 +633,8 @@ definitions:
         type: integer
       ticked:
         type: boolean
+      value:
+        type: boolean
     type: object
   models.LoadoutItemTickResult:
     properties:
@@ -734,6 +747,8 @@ definitions:
         minimum: 1
         type: integer
       closed:
+        type: boolean
+      value:
         type: boolean
     type: object
   models.LoadoutPlaceCloseResult:
@@ -2218,7 +2233,10 @@ paths:
         transaction so the three parts describe one state. Unknown and other users''
         loadouts both return 404. progress_fence is 1: this build enforces the client_id
         and client_seq ordering fence on the tick and close routes; a build without
-        the field does not.'
+        the field does not. progress_fence_formats lists the fenced body formats the
+        build accepts: 1 (ticked or closed with client_id and client_seq) and 2 (value
+        with client_id and client_seq); a build without the field accepts format 1
+        only (when progress_fence is 1) or no fence.'
       parameters:
       - description: Loadout ID
         in: path
@@ -2337,7 +2355,14 @@ paths:
         the same value is answered 200 and changes nothing. A lower client_seq, or
         the same one with another value, is 409 with the superseded body and changes
         nothing. Requests without the pair, and requests of another client_id, are
-        not affected and the last one decided wins.
+        not affected and the last one decided wins. Fenced body format 2 sends the
+        value as value (boolean) instead of ticked, together with client_id and client_seq,
+        which are then required; it is ordered by the same fence as format 1 (one
+        client_seq order per client_id and item). A body with value and a ticked key
+        in any letter case (null included), a value that is not a boolean, or value
+        without the pair is 400 and changes nothing. Builds that predate format 2
+        answer 400 to it, so it is never applied without the fence. If the fence cannot
+        run, a format 2 request is 500 and changes nothing.
       parameters:
       - description: Loadout ID
         in: path
@@ -2349,8 +2374,9 @@ paths:
         name: item
         required: true
         type: integer
-      - description: ticked (boolean, required); client_id and client_seq (optional,
-          together)
+      - description: ticked (boolean, required) or, in fenced format 2, value (boolean)
+          with client_id and client_seq (required); client_id and client_seq otherwise
+          optional, together
         in: body
         name: body
         required: true
@@ -2549,9 +2575,16 @@ paths:
         with the same value is answered 200 and changes nothing. A lower client_seq,
         or the same one with another value, is 409 with the superseded body and changes
         nothing. Requests without the pair, and requests of another client_id, are
-        not affected and the last one decided wins. A place ID of 0 or a non-number
-        ("no place" cannot be closed) is 400; an unknown or foreign place is 404;
-        a missing or non-boolean closed is 400.
+        not affected and the last one decided wins. Fenced body format 2 sends the
+        value as value (boolean) instead of closed, together with client_id and client_seq,
+        which are then required; it is ordered by the same fence as format 1 (one
+        client_seq order per client_id and place). A body with value and a closed
+        key in any letter case (null included), a value that is not a boolean, or
+        value without the pair is 400 and changes nothing. Builds that predate format
+        2 answer 400 to it, so it is never applied without the fence. If the fence
+        cannot run, a format 2 request is 500 and changes nothing. A place ID of 0
+        or a non-number ("no place" cannot be closed) is 400; an unknown or foreign
+        place is 404; a missing or non-boolean closed is 400.
       parameters:
       - description: Loadout ID
         in: path
@@ -2563,8 +2596,9 @@ paths:
         name: place
         required: true
         type: integer
-      - description: closed (boolean, required); client_id and client_seq (optional,
-          together)
+      - description: closed (boolean, required) or, in fenced format 2, value (boolean)
+          with client_id and client_seq (required); client_id and client_seq otherwise
+          optional, together
         in: body
         name: body
         required: true
