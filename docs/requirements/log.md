@@ -3,10 +3,14 @@ type: Log
 title: Requirements change log
 description: Chronological record of changes to the GoGear API requirements bundle.
 tags: [log]
-timestamp: 2026-12-02T00:00:00Z
+timestamp: 2026-12-15T00:00:00Z
 ---
 
 # Requirements change log
+
+## 2026-12-15
+
+- **Clarification (packing order, BR-025 AC-7):** [BR-025](/docs/requirements/requirements/br-025-packing-progress-saved-per-loadout.md#acceptance-criteria) now states that both fenced formats share the same browser-and-target order and that format 2 must never write without ordering protection. The [API wire contract (ARS-001 §4)](/docs/architecture/spec/ars-001-loadout-loop-schema-and-api.md#fenced-body-format-2-adr-007-addendum-2026-12-15-frontend-adr-006-and-ars-002-section-7) owns the exact format, capability and reserved-key boundary for older clients. The cross-device and unfenced ordering rule and the limit after a destructive rollback are unchanged. Source: frontend ADR-006 and ARS-002 §7, adopted in [API ADR-007](/docs/architecture/decisions/adr-007-progress-ordering-fence.md#addendum-fenced-body-format-2) (Loom Action `9a613aec-08be-4ca0-90f8-047c96d9c78e`, handoff `ddb3cb25-b20d-4643-b1a1-89ebddb04695`). Updated the [requirements index](/docs/requirements/index.md) and the verification cases; this entry does not claim implementation conformance.
 
 ## 2026-12-02
 

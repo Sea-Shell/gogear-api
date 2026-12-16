@@ -49,9 +49,12 @@ type LoadoutPlaceOrder struct {
 }
 
 // LoadoutPlaceClose is the body of the place close request. client_id and
-// client_seq are the optional ordering fence (ADR-007): both or neither.
+// client_seq are the optional ordering fence (ADR-007): both or neither. Fenced
+// body format 2 sends the value as value instead of closed and requires the
+// pair; a body with value and any case of closed is refused.
 type LoadoutPlaceClose struct {
 	Closed    bool    `json:"closed"`
+	Value     *bool   `json:"value,omitempty"`
 	ClientID  *string `json:"client_id,omitempty" minLength:"16" maxLength:"64"`
 	ClientSeq *int64  `json:"client_seq,omitempty" minimum:"1" maximum:"9007199254740991"`
 }

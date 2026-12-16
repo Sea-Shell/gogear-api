@@ -1656,7 +1656,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Get one loadout of the caller with all its places (Worn, Last minute, then bags by position) and all its items (by item ID), read from one transaction so the three parts describe one state. Unknown and other users' loadouts both return 404. progress_fence is 1: this build enforces the client_id and client_seq ordering fence on the tick and close routes; a build without the field does not.",
+                "description": "Get one loadout of the caller with all its places (Worn, Last minute, then bags by position) and all its items (by item ID), read from one transaction so the three parts describe one state. Unknown and other users' loadouts both return 404. progress_fence is 1: this build enforces the client_id and client_seq ordering fence on the tick and close routes; a build without the field does not. progress_fence_formats lists the fenced body formats the build accepts: 1 (ticked or closed with client_id and client_seq) and 2 (value with client_id and client_seq); a build without the field accepts format 1 only (when progress_fence is 1) or no fence.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1950,7 +1950,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Set (not toggle) the packed state of an item of a loadout owned by the caller. Setting the value it already has succeeds and changes nothing. An item that was removed, or a loadout that is gone or not the caller's, is 404 and changes nothing. The body may carry the ordering fence, client_id (16 to 64 of A-Z a-z 0-9 - _) and client_seq (integer 1 to 9007199254740991), both or neither; exactly one, null or an invalid value is 400. A fenced request is applied when the API has no request of that client_id for the item or only a lower client_seq; the 200 body echoes client_seq. The same client_seq with the same value is answered 200 and changes nothing. A lower client_seq, or the same one with another value, is 409 with the superseded body and changes nothing. Requests without the pair, and requests of another client_id, are not affected and the last one decided wins.",
+                "description": "Set (not toggle) the packed state of an item of a loadout owned by the caller. Setting the value it already has succeeds and changes nothing. An item that was removed, or a loadout that is gone or not the caller's, is 404 and changes nothing. The body may carry the ordering fence, client_id (16 to 64 of A-Z a-z 0-9 - _) and client_seq (integer 1 to 9007199254740991), both or neither; exactly one, null or an invalid value is 400. A fenced request is applied when the API has no request of that client_id for the item or only a lower client_seq; the 200 body echoes client_seq. The same client_seq with the same value is answered 200 and changes nothing. A lower client_seq, or the same one with another value, is 409 with the superseded body and changes nothing. Requests without the pair, and requests of another client_id, are not affected and the last one decided wins. Fenced body format 2 sends the value as value (boolean) instead of ticked, together with client_id and client_seq, which are then required; it is ordered by the same fence as format 1 (one client_seq order per client_id and item). A body with value and a ticked key in any letter case (null included), a value that is not a boolean, or value without the pair is 400 and changes nothing. The key value, in any letter case, is reserved for format 2: a body that has it is never read as an unknown field, so a body with value and a ticked key is 400 even when value was meant as an extra field. A body without value is read as before and ticked (boolean) is required. Builds that predate format 2 answer 400 to it, so it is never applied without the fence. If the fence cannot run, a format 2 request is 500 and changes nothing.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1977,7 +1977,7 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "ticked (boolean, required); client_id and client_seq (optional, together)",
+                        "description": "ticked (boolean, required in a body without value) or, in fenced format 2, value (boolean) with client_id and client_seq (both required, and no ticked); otherwise client_id and client_seq are optional, together",
                         "name": "body",
                         "in": "body",
                         "required": true,
@@ -2241,7 +2241,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Set (not toggle) the closed state of Worn, Last minute or a bag of a loadout owned by the caller, whatever the ticks of its items. Setting the value it already has succeeds. Never changes a tick or the closed state of another place. The body may carry the ordering fence, client_id (16 to 64 of A-Z a-z 0-9 - _) and client_seq (integer 1 to 9007199254740991), both or neither; exactly one, null or an invalid value is 400. A fenced request is applied when the API has no request of that client_id for the place or only a lower client_seq; the 200 body echoes client_seq. The same client_seq with the same value is answered 200 and changes nothing. A lower client_seq, or the same one with another value, is 409 with the superseded body and changes nothing. Requests without the pair, and requests of another client_id, are not affected and the last one decided wins. A place ID of 0 or a non-number (\"no place\" cannot be closed) is 400; an unknown or foreign place is 404; a missing or non-boolean closed is 400.",
+                "description": "Set (not toggle) the closed state of Worn, Last minute or a bag of a loadout owned by the caller, whatever the ticks of its items. Setting the value it already has succeeds. Never changes a tick or the closed state of another place. The body may carry the ordering fence, client_id (16 to 64 of A-Z a-z 0-9 - _) and client_seq (integer 1 to 9007199254740991), both or neither; exactly one, null or an invalid value is 400. A fenced request is applied when the API has no request of that client_id for the place or only a lower client_seq; the 200 body echoes client_seq. The same client_seq with the same value is answered 200 and changes nothing. A lower client_seq, or the same one with another value, is 409 with the superseded body and changes nothing. Requests without the pair, and requests of another client_id, are not affected and the last one decided wins. Fenced body format 2 sends the value as value (boolean) instead of closed, together with client_id and client_seq, which are then required; it is ordered by the same fence as format 1 (one client_seq order per client_id and place). A body with value and a closed key in any letter case (null included), a value that is not a boolean, or value without the pair is 400 and changes nothing. The key value, in any letter case, is reserved for format 2: a body that has it is never read as an unknown field, so a body with value and a closed key is 400 even when value was meant as an extra field. A body without value is read as before and closed (boolean) is required. Builds that predate format 2 answer 400 to it, so it is never applied without the fence. If the fence cannot run, a format 2 request is 500 and changes nothing. A place ID of 0 or a non-number (\"no place\" cannot be closed) is 400; an unknown or foreign place is 404; in a body without value, a missing or non-boolean closed is 400.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2268,7 +2268,7 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "closed (boolean, required); client_id and client_seq (optional, together)",
+                        "description": "closed (boolean, required in a body without value) or, in fenced format 2, value (boolean) with client_id and client_seq (both required, and no closed); otherwise client_id and client_seq are optional, together",
                         "name": "body",
                         "in": "body",
                         "required": true,
@@ -4949,6 +4949,17 @@ const docTemplate = `{
                     "description": "ProgressFence is 1 when this build enforces the ordering fence on the tick\nand close routes (ADR-007). A client uses the fence only for exactly 1.",
                     "type": "integer",
                     "example": 1
+                },
+                "progress_fence_formats": {
+                    "description": "ProgressFenceFormats lists the fenced body formats this build accepts\n(ascending): 1 is ticked/closed with client_id and client_seq, 2 is value\nwith client_id and client_seq. A client sends format 2 only when it lists 2.",
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    },
+                    "example": [
+                        1,
+                        2
+                    ]
                 }
             }
         },
@@ -5100,6 +5111,9 @@ const docTemplate = `{
                     "minimum": 1
                 },
                 "ticked": {
+                    "type": "boolean"
+                },
+                "value": {
                     "type": "boolean"
                 }
             }
@@ -5263,6 +5277,9 @@ const docTemplate = `{
                     "minimum": 1
                 },
                 "closed": {
+                    "type": "boolean"
+                },
+                "value": {
                     "type": "boolean"
                 }
             }

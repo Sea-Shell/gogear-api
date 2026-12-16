@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 
@@ -518,7 +519,9 @@ func TestProgressFence_UnexpectedFailureIs500AndRollsBackBoth(t *testing.T) {
 
 // F9: 50 concurrent requests of one client for one target with shuffled
 // sequences, on the WAL file database. No 500; the highest sequence wins; a
-// refusal always names a sequence that was really applied.
+// refusal always names a sequence that was really applied. Odd sequences are
+// sent in format 2 and even ones in format 1, so the run also holds the two
+// formats to one order under contention.
 func TestProgressFence_ConcurrentShuffledSequences(t *testing.T) {
 	eachFenceKind(t, func(t *testing.T, c *fenceCase) {
 		const n = 50
@@ -542,7 +545,11 @@ func TestProgressFence_ConcurrentShuffledSequences(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				w := c.send(c.f.aTok, c.body(value(seq), fenceClientA, seq))
+				body := c.body(value(seq), fenceClientA, seq)
+				if seq%2 == 1 {
+					body = c.body2(value(seq), fenceClientA, seq)
+				}
+				w := c.send(c.f.aTok, body)
 				results[i] = result{seq, w.Code, w.Body.String()}
 			}()
 		}
@@ -659,7 +666,8 @@ func TestProgressFence_RowsFollowTheirTargetAndAreNotCopied(t *testing.T) {
 	}
 }
 
-// F12: /full advertises the fence as the integer 1.
+// F12, F28: /full advertises the fence as the integer 1 and, additively, the
+// fenced body formats this build accepts.
 func TestProgressFence_FullAdvertisesCapability(t *testing.T) {
 	f := newItemFixture(t)
 	w := f.env.Do(http.MethodGet, loPath(f.lo, "full"), f.aTok, nil)
@@ -669,12 +677,241 @@ func TestProgressFence_FullAdvertisesCapability(t *testing.T) {
 	if got := string(raw["progress_fence"]); got != "1" {
 		t.Fatalf("progress_fence = %q, want 1", got)
 	}
+	var formats []int
+	if err := json.Unmarshal(raw["progress_fence_formats"], &formats); err != nil || !reflect.DeepEqual(formats, []int{1, 2}) {
+		t.Fatalf("progress_fence_formats = %s (%v), want [1, 2]", raw["progress_fence_formats"], err)
+	}
 	keys := make([]string, 0, len(raw))
 	for k := range raw {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	if want := []string{"items", "loadout", "places", "progress_fence"}; !reflect.DeepEqual(keys, want) {
+	if want := []string{"items", "loadout", "places", "progress_fence", "progress_fence_formats"}; !reflect.DeepEqual(keys, want) {
 		t.Errorf("/full keys = %v, want %v", keys, want)
 	}
+}
+
+// Fenced body format 2 (ADR-007 addendum, ARS-001 section 4): the value is sent
+// as "value" instead of "ticked" / "closed", with the fence pair required. The
+// tests below hold it to the same ordering, responses and failure behavior as
+// format 1, and refuse every body an older build could apply without the fence.
+
+// body2 is a format 2 body.
+func (c *fenceCase) body2(value bool, client string, seq int64) map[string]any {
+	return map[string]any{"value": value, "client_id": client, "client_seq": seq}
+}
+
+// fenced2 sends a valid format 2 request as Alice.
+func (c *fenceCase) fenced2(client string, seq int64, value bool) (int, string) {
+	c.t.Helper()
+	w := c.send(c.f.aTok, c.body2(value, client, seq))
+	return w.Code, w.Body.String()
+}
+
+// F25: format 2 applies, echoes, repeats and supersedes exactly as format 1
+// does, answers with the route's own value key, and is visible to reads.
+func TestProgressFence_Format2AppliesEchoesRepeatsAndSupersedes(t *testing.T) {
+	eachFenceKind(t, func(t *testing.T, c *fenceCase) {
+		code, body := c.fenced2(fenceClientA, 1, true)
+		c.want(http.StatusOK, c.applied(true, 1), code, body)
+		if !c.stored() {
+			t.Fatal("the stored value is not set")
+		}
+		c.mustRow(fenceClientA, 1, 1)
+
+		// A higher sequence applies and moves the row on.
+		code, body = c.fenced2(fenceClientA, 5, true)
+		c.want(http.StatusOK, c.applied(true, 5), code, body)
+
+		// A lower sequence is refused with the existing body and writes nothing.
+		w := c.send(c.f.aTok, c.body2(false, fenceClientA, 4))
+		c.want(http.StatusConflict, c.superseded(4, 5), w.Code, w.Body.String())
+		if ct := w.Header().Get("Content-Type"); ct != "application/json; charset=utf-8" {
+			t.Errorf("409 content type = %q", ct)
+		}
+		if !c.stored() {
+			t.Fatal("a refused request changed the stored value")
+		}
+		c.mustRow(fenceClientA, 5, 1)
+
+		// The same sequence with another value is refused.
+		code, body = c.fenced2(fenceClientA, 5, false)
+		c.want(http.StatusConflict, c.superseded(5, 5), code, body)
+		c.mustRow(fenceClientA, 5, 1)
+
+		// An exact repeat answers as applied and writes nothing, even after
+		// another client decided later.
+		code, body = c.fenced2(fenceClientB, 1, false)
+		c.want(http.StatusOK, c.applied(false, 1), code, body)
+		code, body = c.fenced2(fenceClientA, 5, true)
+		c.want(http.StatusOK, c.applied(true, 5), code, body)
+		if c.stored() {
+			t.Fatal("the repeat overwrote the other client's later value")
+		}
+		c.mustRow(fenceClientA, 5, 1)
+		c.mustRow(fenceClientB, 1, 0)
+
+		// The next higher sequence still applies; the read shows it.
+		code, body = c.fenced2(fenceClientA, 6, true)
+		c.want(http.StatusOK, c.applied(true, 6), code, body)
+		w = c.f.env.Do(http.MethodGet, loPath(c.f.lo, "full"), c.f.aTok, nil)
+		expectStatus(t, w, http.StatusOK)
+		var full models.LoadoutFull
+		decodeJSON(t, w, &full)
+		shown := false
+		for _, it := range full.Items {
+			if c.kind.name == "tick" && *it.LoadoutItemID == c.id {
+				shown = it.Ticked
+			}
+		}
+		for _, p := range full.Places {
+			if c.kind.name == "close" && p.PlaceID == c.id {
+				shown = p.Closed
+			}
+		}
+		if !shown {
+			t.Fatal("/full does not show the format 2 change")
+		}
+	})
+}
+
+// F26: formats 1 and 2 of one client_id share one sequence order, in both
+// directions; the same sequence and value in the other format is a repeat.
+func TestProgressFence_Format1And2ShareOneOrder(t *testing.T) {
+	eachFenceKind(t, func(t *testing.T, c *fenceCase) {
+		// Format 1 seq 5, then format 2 seq 4 is refused.
+		code, body := c.fenced(fenceClientA, 5, true)
+		c.want(http.StatusOK, c.applied(true, 5), code, body)
+		code, body = c.fenced2(fenceClientA, 4, false)
+		c.want(http.StatusConflict, c.superseded(4, 5), code, body)
+		// The same sequence and value in format 2 is a repeat: nothing changes.
+		code, body = c.fenced(fenceClientB, 1, false)
+		c.want(http.StatusOK, c.applied(false, 1), code, body)
+		code, body = c.fenced2(fenceClientA, 5, true)
+		c.want(http.StatusOK, c.applied(true, 5), code, body)
+		if c.stored() {
+			t.Fatal("a format 2 repeat of a format 1 request wrote")
+		}
+		// The same sequence with another value is refused.
+		code, body = c.fenced2(fenceClientA, 5, false)
+		c.want(http.StatusConflict, c.superseded(5, 5), code, body)
+		c.mustRow(fenceClientA, 5, 1)
+		// A higher sequence in format 2 applies and moves the shared row.
+		code, body = c.fenced2(fenceClientA, 7, false)
+		c.want(http.StatusOK, c.applied(false, 7), code, body)
+		c.mustRow(fenceClientA, 7, 0)
+
+		// Format 2 seq 10, then format 1 seq 9 is refused.
+		code, body = c.fenced2(fenceClientA, 10, true)
+		c.want(http.StatusOK, c.applied(true, 10), code, body)
+		code, body = c.fenced(fenceClientA, 9, false)
+		c.want(http.StatusConflict, c.superseded(9, 10), code, body)
+		if !c.stored() {
+			t.Fatal("a refused format 1 request changed the stored value")
+		}
+		c.mustRow(fenceClientA, 10, 1)
+
+		// One row per target and client: the formats never made a second one.
+		if n := c.f.env.Count(c.kind.table, "clientId = '"+fenceClientA+"'"); n != 1 {
+			t.Fatalf("fence rows of one client = %d, want 1", n)
+		}
+	})
+}
+
+// F27: a format 2 body without a boolean value, without the fence pair, with a
+// bad pair, or with any case variant of the route's own key (null included) is
+// 400 and writes nothing, so a body an older build could apply never reaches a
+// path without the fence. 404 is still decided first.
+func TestProgressFence_Format2RefusalsWriteNothing(t *testing.T) {
+	eachFenceKind(t, func(t *testing.T, c *fenceCase) {
+		key := c.kind.field // "ticked" or "closed"
+		pair := fmt.Sprintf(`"client_id":%q,"client_seq":3`, fenceClientA)
+		variants := []string{key, strings.ToUpper(key), strings.ToUpper(key[:1]) + key[1:], key[:2] + strings.ToUpper(key[2:3]) + key[3:]}
+		type bad struct{ name, body string }
+		var cases []bad
+		for _, v := range variants {
+			for _, val := range []string{"true", "false", "null", `"yes"`} {
+				cases = append(cases, bad{fmt.Sprintf("value with %s:%s", v, val), fmt.Sprintf(`{"value":true,%q:%s,%s}`, v, val, pair)})
+			}
+			cases = append(cases, bad{fmt.Sprintf("%s before value", v), fmt.Sprintf(`{%q:false,"value":true,%s}`, v, pair)})
+			cases = append(cases, bad{fmt.Sprintf("later null %s after a value", v), fmt.Sprintf(`{%q:true,"value":true,%q:null,%s}`, key, v, pair)})
+		}
+		cases = append(cases,
+			bad{"no pair", `{"value":true}`},
+			bad{"client_id only", fmt.Sprintf(`{"value":true,"client_id":%q}`, fenceClientA)},
+			bad{"client_seq only", `{"value":true,"client_seq":3}`},
+			bad{"null pair", `{"value":true,"client_id":null,"client_seq":null}`},
+			bad{"null value", `{"value":null,` + pair + `}`},
+			bad{"string value", `{"value":"true",` + pair + `}`},
+			bad{"number value", `{"value":1,` + pair + `}`},
+			bad{"object value", `{"value":{},` + pair + `}`},
+			bad{"array value", `{"value":[true],` + pair + `}`},
+			bad{"case variant of value null", `{"VALUE":null,` + pair + `}`},
+			bad{"client_id 15 characters", `{"value":true,"client_id":"client-aaaaaaaa","client_seq":3}`},
+			bad{"client_id with a dot", `{"value":true,"client_id":"client.aaaaaaaaaaaaaaa","client_seq":3}`},
+			bad{"client_seq 0", fmt.Sprintf(`{"value":true,"client_id":%q,"client_seq":0}`, fenceClientA)},
+			bad{"client_seq fraction", fmt.Sprintf(`{"value":true,"client_id":%q,"client_seq":1.5}`, fenceClientA)},
+			bad{"client_seq string", fmt.Sprintf(`{"value":true,"client_id":%q,"client_seq":"3"}`, fenceClientA)},
+			bad{"client_seq 2^53", fmt.Sprintf(`{"value":true,"client_id":%q,"client_seq":9007199254740992}`, fenceClientA)},
+			bad{"not an object", `[true]`},
+		)
+		before := c.f.env.snapshot()
+		for _, tc := range cases {
+			w := c.send(c.f.aTok, tc.body)
+			if w.Code != http.StatusBadRequest {
+				t.Errorf("%s: status %d, want 400: %s", tc.name, w.Code, w.Body.String())
+			}
+		}
+		if fenceRows(c.f.env) != 0 || c.f.env.snapshot() != before {
+			t.Fatal("a refused format 2 request wrote a fence row or changed data")
+		}
+
+		// 404 is decided before the body, as for every fenced request.
+		if w := c.send(c.f.bTok, `{"value":true}`); w.Code != http.StatusNotFound {
+			t.Errorf("foreign user, invalid format 2: status %d, want 404", w.Code)
+		}
+		if w := c.send(c.f.bTok, c.body2(true, fenceClientA, 3)); w.Code != http.StatusNotFound {
+			t.Errorf("foreign user, valid format 2: status %d, want 404", w.Code)
+		}
+		if fenceRows(c.f.env) != 0 || c.f.env.snapshot() != before {
+			t.Fatal("a foreign format 2 request wrote a fence row or changed data")
+		}
+
+		// The legacy key alone, and value alone with the pair, still work.
+		code, body := c.fenced(fenceClientA, 1, true)
+		c.want(http.StatusOK, c.applied(true, 1), code, body)
+		code, body = c.fenced2(fenceClientA, 2, false)
+		c.want(http.StatusOK, c.applied(false, 2), code, body)
+	})
+}
+
+// F30: if the fence cannot run, a format 2 request is 500 and writes nothing.
+// It is never applied without the fence, while an unfenced request, which
+// needs no fence, still is.
+func TestProgressFence_Format2WithoutFenceTablesFailsClosed(t *testing.T) {
+	eachFenceKind(t, func(t *testing.T, c *fenceCase) {
+		e := c.f.env
+		code, body := c.fenced2(fenceClientA, 1, true)
+		c.want(http.StatusOK, c.applied(true, 1), code, body)
+		e.mustExec(`DROP TABLE ` + c.kind.table)
+		before := e.snapshot()
+
+		for _, seq := range []int64{1, 2} {
+			w := c.send(c.f.aTok, c.body2(false, fenceClientA, seq))
+			var m map[string]any
+			_ = json.Unmarshal(w.Body.Bytes(), &m)
+			if w.Code != http.StatusInternalServerError || len(m) != 1 || m["error"] != "internal error" {
+				t.Fatalf("format 2 seq %d without the table: %d %s, want 500 {\"error\":\"internal error\"}", seq, w.Code, w.Body.String())
+			}
+		}
+		if e.snapshot() != before || !c.stored() {
+			t.Fatal("a format 2 request without the fence table changed the target")
+		}
+		// Invalid format 2 is still 400 and unfenced still applies.
+		if w := c.send(c.f.aTok, `{"value":true}`); w.Code != http.StatusBadRequest {
+			t.Errorf("invalid format 2: status %d, want 400", w.Code)
+		}
+		w := c.send(c.f.aTok, c.body(false, "", 0))
+		c.want(http.StatusOK, c.unfencedBody(false), w.Code, w.Body.String())
+	})
 }
