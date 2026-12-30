@@ -51,6 +51,10 @@ type LoadoutFull struct {
 	// ProgressFence is 1 when this build enforces the ordering fence on the tick
 	// and close routes (ADR-007). A client uses the fence only for exactly 1.
 	ProgressFence int `json:"progress_fence" example:"1"`
+	// ProgressFenceFormats lists the fenced body formats this build accepts
+	// (ascending): 1 is ticked/closed with client_id and client_seq, 2 is value
+	// with client_id and client_seq. A client sends format 2 only when it lists 2.
+	ProgressFenceFormats []int `json:"progress_fence_formats" example:"1,2"`
 }
 
 // LoadoutNoID is used for creating new loadouts. A new loadout is always in
@@ -198,9 +202,12 @@ type LoadoutItemUpdate struct {
 }
 
 // LoadoutItemTick is the body of the tick request. client_id and client_seq
-// are the optional ordering fence (ADR-007): both or neither.
+// are the optional ordering fence (ADR-007): both or neither. Fenced body
+// format 2 sends the value as value instead of ticked and requires the pair;
+// a body with value and any case of ticked is refused.
 type LoadoutItemTick struct {
 	Ticked    bool    `json:"ticked"`
+	Value     *bool   `json:"value,omitempty"`
 	ClientID  *string `json:"client_id,omitempty" minLength:"16" maxLength:"64"`
 	ClientSeq *int64  `json:"client_seq,omitempty" minimum:"1" maximum:"9007199254740991"`
 }

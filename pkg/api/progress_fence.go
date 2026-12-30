@@ -29,9 +29,26 @@ import (
 // client, device and request keeps last-decided-wins (BR-025 AC-7). An
 // unexpected failure of a fenced request is 500 (see fenceFailure).
 
+// Fenced body format 2 (ADR-007 addendum, ARS-001 section 4). A body with a
+// "value" key carries the target value there instead of under "ticked" /
+// "closed", and must carry the fence pair: {"value": true, "client_id": ...,
+// "client_seq": ...}. Every build without format 2 requires "ticked" / "closed"
+// and answers 400 before it writes, so a format 2 request is either ordered by
+// the fence or not applied at all. It uses the same fence tables, row,
+// comparison and upsert as format 1, so no migration, and a format 1 and a
+// format 2 request of one client_id are ordered together by client_seq.
+// A format 2 request is never applied without the fence: if the fence cannot
+// run (for example its tables are missing) it fails with 500 and writes nothing.
+
 // progressFenceVersion is the value of "progress_fence" in the /full read: this
-// build enforces the fence described above on both routes.
+// build enforces the fence described above on both routes. It keeps this
+// meaning (format 1); format 2 is advertised by progressFenceFormats.
 const progressFenceVersion = 1
+
+// progressFenceFormats returns the value of "progress_fence_formats" in the
+// /full read: the fenced body formats this build accepts, ascending. A fresh
+// slice is returned each time so that no response shares memory with another.
+func progressFenceFormats() []int { return []int{1, 2} }
 
 // maxClientSeq is 2^53-1, the largest integer a browser number holds exactly.
 const maxClientSeq = 1<<53 - 1
@@ -52,6 +69,64 @@ type progressFence struct {
 type progressFenceFields struct {
 	ClientID  json.RawMessage `json:"client_id"`
 	ClientSeq json.RawMessage `json:"client_seq"`
+	// Value is the target value of a format 2 body. Like the route's own key it
+	// is matched case-insensitively by encoding/json, and a JSON null is kept
+	// (not nil) so that a present key is told from an absent one.
+	Value json.RawMessage `json:"value"`
+}
+
+// tickedKeyPresent and closedKeyPresent report whether the body has a key that
+// encoding/json matches to the route's own field (Ticked / Closed): any case,
+// and a JSON null counts as present. This is exactly the set of keys an older
+// build reads as the value, so format 2 refuses all of them (a body that older
+// builds could apply must never reach the fence-free path). A body that cannot
+// be decoded is reported as present, which refuses it.
+func tickedKeyPresent(data []byte) bool {
+	var p struct {
+		Key json.RawMessage `json:"ticked"`
+	}
+	return json.Unmarshal(data, &p) != nil || p.Key != nil
+}
+
+func closedKeyPresent(data []byte) bool {
+	var p struct {
+		Key json.RawMessage `json:"closed"`
+	}
+	return json.Unmarshal(data, &p) != nil || p.Key != nil
+}
+
+// resolve returns the value and fence of a tick or close body. key is the
+// route's own key ("ticked" or "closed"), legacy its decoded value (nil when
+// absent), and legacyKeyPresent whether any case variant of it, null included,
+// is in the body (only read when f.Value is present).
+//
+// Without "value" (unfenced, or format 1) the order and the messages are those
+// of v4.15.3. With "value" (format 2) the body is refused with 400 unless it
+// has no case variant of key, a boolean value and a valid fence pair; it never
+// returns a nil fence, so a format 2 request is always applied through the fence.
+func (f progressFenceFields) resolve(key string, legacy *bool, legacyKeyPresent bool) (bool, *progressFence, error) {
+	if f.Value == nil {
+		if legacy == nil {
+			return false, nil, badRequest(key + " (true or false) is required")
+		}
+		fence, err := f.parse()
+		return *legacy, fence, err
+	}
+	if legacyKeyPresent {
+		return false, nil, badRequest("value replaces " + key + ": send one of them, not both")
+	}
+	var value *bool
+	if err := json.Unmarshal(f.Value, &value); err != nil || value == nil {
+		return false, nil, badRequest("value must be true or false")
+	}
+	fence, err := f.parse()
+	if err != nil {
+		return false, nil, err
+	}
+	if fence == nil {
+		return false, nil, badRequest("value requires client_id and client_seq")
+	}
+	return *value, fence, nil
 }
 
 // parse returns nil for an unfenced request (both fields absent) and a 400
